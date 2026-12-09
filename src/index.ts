@@ -2,6 +2,7 @@ import { randomInt } from 'node:crypto';
 import makeWASocket, {
   Browsers,
   DisconnectReason,
+  fetchLatestWaWebVersion,
   isJidBroadcast,
   isJidGroup,
   isJidNewsletter,
@@ -475,7 +476,14 @@ async function connect(): Promise<void> {
     );
     saveCreds = persistCreds;
 
+    const { version, isLatest } = await fetchLatestWaWebVersion({}).catch(() => ({
+      version: [2, 3000, 1056570173] as [number, number, number],
+      isLatest: true,
+    }));
+    logger.info({ version, isLatest }, 'Versao do WhatsApp Web carregada.');
+
     const sock = makeWASocket({
+      version,
       auth: authState,
       browser: Browsers.ubuntu('Chrome'),
       logger: baileysLogger,

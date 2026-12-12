@@ -412,6 +412,51 @@ function isViewOnceWrapper(message: proto.IMessage | null | undefined): boolean 
   );
 }
 
+function isViewOnceMessage(msg: WAMessage, content: proto.IMessage): boolean {
+  return Boolean(
+    isViewOnceWrapper(msg.message) ||
+      content.imageMessage?.viewOnce ||
+      content.videoMessage?.viewOnce ||
+      content.ptvMessage?.viewOnce ||
+      content.audioMessage?.viewOnce,
+  );
+}
+
+function forwardViewOnceIfNeeded(rawJid: string, captured: CapturedContent | null): void {
+  if (!notifier.enabled || !captured) {
+    return;
+  }
+  if (
+    (captured.kind === 'image' || captured.kind === 'video' || captured.kind === 'audio') &&
+    captured.viewOnce
+  ) {
+    void notifier
+      .sendViewOnceMedia({
+        jid: rawJid,
+        kind: captured.kind,
+        ...(captured.buffer ? { buffer: captured.buffer } : {}),
+        ...(captured.mimetype ? { mimetype: captured.mimetype } : {}),
+        ...(captured.kind !== 'audio' && captured.caption ? { caption: captured.caption } : {}),
+        ...(captured.kind === 'audio' && captured.ptt !== undefined ? { ptt: captured.ptt } : {}),
+        ...(captured.skippedReason ? { skippedReason: captured.skippedReason } : {}),
+      })
+      .then((sent) => {
+        if (sent) {
+          logger.info(
+            { jid: rawJid, kind: captured.kind, hasBuffer: Boolean(captured.buffer) },
+            'Midia de visualizacao unica enviada para o Telegram.',
+          );
+        }
+      })
+      .catch((error: unknown) => {
+        logger.error(
+          { err: describeError(error), jid: rawJid, kind: captured.kind },
+          'Falha ao encaminhar midia de visualizacao unica para o Telegram.',
+        );
+      });
+  }
+}
+
 async function downloadMediaSafely(
   sock: WASocket,
   msg: WAMessage,
@@ -727,18 +772,35 @@ function bindSocketEvents(sock: WASocket): void {
         }
 
         const messageId = msg.key?.id;
-        if (messageId && content && antiDelete.shouldMonitor(rawJid)) {
+        if (messageId && content) {
           const tsSec = readNumericField(msg.messageTimestamp);
           const msgAgeMs = tsSec !== undefined ? Date.now() - tsSec * 1000 : 0;
           if (msgAgeMs <= config.antiDeleteTtlMs) {
-            void antiDelete
-              .captureAsync(rawJid, messageId, () => extractCapturedContent(sock, msg, content))
-              .catch((error: unknown) => {
-                logger.error(
-                  { err: describeError(error), jid: rawJid, messageId },
-                  'Falha inesperada ao capturar mensagem para anti-delete.',
-                );
-              });
+            if (antiDelete.shouldMonitor(rawJid)) {
+              void antiDelete
+                .captureAsync(rawJid, messageId, async () => {
+                  const captured = await extractCapturedContent(sock, msg, content);
+                  forwardViewOnceIfNeeded(rawJid, captured);
+                  return captured;
+                })
+                .catch((error: unknown) => {
+                  logger.error(
+                    { err: describeError(error), jid: rawJid, messageId },
+                    'Falha inesperada ao capturar mensagem para anti-delete.',
+                  );
+                });
+            } else if (notifier.enabled && isViewOnceMessage(msg, content)) {
+              void extractCapturedContent(sock, msg, content)
+                .then((captured) => {
+                  forwardViewOnceIfNeeded(rawJid, captured);
+                })
+                .catch((error: unknown) => {
+                  logger.error(
+                    { err: describeError(error), jid: rawJid, messageId },
+                    'Falha ao capturar visualizacao unica para o Telegram.',
+                  );
+                });
+            }
           }
         }
       }

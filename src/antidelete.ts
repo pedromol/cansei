@@ -1,5 +1,6 @@
 import type { Logger } from 'pino';
 import { type AppConfig, isJidMonitored, normalizeIndividualJid } from './config.js';
+import type { MessageGenerator } from './llm.js';
 
 export type MediaSkipReason = 'too_large' | 'download_failed';
 
@@ -123,6 +124,7 @@ export type AntiDeleteConfig = Pick<
 export interface AntiDeleteGuardOptions {
   config: AntiDeleteConfig;
   actions: AntiDeleteActions;
+  messages?: Pick<MessageGenerator, 'generateDeletedHeader'>;
   logger: Logger;
   resolveJid?: (jid: string) => string | undefined;
   now?: () => number;
@@ -503,43 +505,62 @@ export class AntiDeleteGuard {
     }
   }
 
+  private async resolveHeader(itemLabel: string, fallback: string): Promise<string> {
+    if (!this.options.messages) {
+      return fallback;
+    }
+    const generated = await this.options.messages.generateDeletedHeader(itemLabel);
+    return `🗑️ *${generated.text}*`;
+  }
+
   private async replayDeletedContent(jid: string, content: CapturedContent): Promise<void> {
     const { actions } = this.options;
 
     switch (content.kind) {
       case 'text': {
-        await actions.sendText(jid, `🗑️ *Mensagem apagada:*\n\n${content.text}`);
+        const header = await this.resolveHeader('esta mensagem', '🗑️ *Mensagem apagada:*');
+        await actions.sendText(jid, `${header}\n\n${content.text}`);
         return;
       }
 
       case 'image': {
-        const label = content.viewOnce ? '🗑️ *Foto de visualizacao unica apagada:*' : '🗑️ *Imagem apagada:*';
+        const itemLabel = content.viewOnce ? 'esta foto de visualização única' : 'esta imagem';
+        const fallback = content.viewOnce
+          ? '🗑️ *Foto de visualizacao unica apagada:*'
+          : '🗑️ *Imagem apagada:*';
+        const header = await this.resolveHeader(itemLabel, fallback);
         if (content.buffer) {
           await actions.sendImage(jid, {
             buffer: content.buffer,
-            caption: formatCaption(label, content.caption),
+            caption: formatCaption(header, content.caption),
             ...(content.mimetype ? { mimetype: content.mimetype } : {}),
           });
         } else {
           const reason = formatSkipReason(content.skippedReason);
           await actions.sendText(
             jid,
-            formatCaption(`${label} (${reason})`, content.caption),
+            formatCaption(`${header} (${reason})`, content.caption),
           );
         }
         return;
       }
 
       case 'video': {
-        const label = content.ptv
+        const itemLabel = content.ptv
+          ? 'este recado de vídeo'
+          : content.viewOnce
+            ? 'este vídeo de visualização única'
+            : 'este vídeo';
+        const fallback = content.ptv
           ? '🗑️ *Recado de video apagado:*'
           : content.viewOnce
             ? '🗑️ *Video de visualizacao unica apagado:*'
             : '🗑️ *Video apagado:*';
+        const header = await this.resolveHeader(itemLabel, fallback);
         if (content.buffer) {
           await actions.sendVideo(jid, {
             buffer: content.buffer,
-            caption: formatCaption(label, content.caption),
+            caption: formatCaption(header, content.caption),
             ...(content.mimetype ? { mimetype: content.mimetype } : {}),
             ...(content.gifPlayback ? { gifPlayback: true } : {}),
             ...(content.ptv ? { ptv: true } : {}),
@@ -548,18 +569,20 @@ export class AntiDeleteGuard {
           const reason = formatSkipReason(content.skippedReason);
           await actions.sendText(
             jid,
-            formatCaption(`${label} (${reason})`, content.caption),
+            formatCaption(`${header} (${reason})`, content.caption),
           );
         }
         return;
       }
 
       case 'audio': {
-        const label = content.ptt
+        const itemLabel = content.ptt ? 'esta mensagem de voz' : 'este áudio';
+        const fallback = content.ptt
           ? '🗑️ *Mensagem de voz apagada:*'
           : '🗑️ *Audio apagado:*';
+        const header = await this.resolveHeader(itemLabel, fallback);
         if (content.buffer) {
-          await actions.sendText(jid, label);
+          await actions.sendText(jid, header);
           await actions.sendAudio(jid, {
             buffer: content.buffer,
             ...(content.mimetype ? { mimetype: content.mimetype } : {}),
@@ -568,50 +591,55 @@ export class AntiDeleteGuard {
           });
         } else {
           const reason = formatSkipReason(content.skippedReason);
-          await actions.sendText(jid, `${label} (${reason})`);
+          await actions.sendText(jid, `${header} (${reason})`);
         }
         return;
       }
 
       case 'sticker': {
+        const header = await this.resolveHeader('esta figurinha', '🗑️ *Figurinha apagada:*');
         if (content.buffer) {
-          await actions.sendText(jid, '🗑️ *Figurinha apagada:*');
+          await actions.sendText(jid, header);
           await actions.sendSticker(jid, {
             buffer: content.buffer,
             ...(content.isAnimated !== undefined ? { isAnimated: content.isAnimated } : {}),
           });
         } else {
           const reason = formatSkipReason(content.skippedReason);
-          await actions.sendText(jid, `🗑️ *Figurinha apagada* (${reason})`);
+          await actions.sendText(jid, `${header} (${reason})`);
         }
         return;
       }
 
       case 'document': {
-        const title = content.fileName
+        const itemLabel = content.fileName ? `o documento "${content.fileName}"` : 'este documento';
+        const fallback = content.fileName
           ? `🗑️ *Documento apagado:* ${content.fileName}`
           : '🗑️ *Documento apagado:*';
+        const header = await this.resolveHeader(itemLabel, fallback);
         if (content.buffer) {
           await actions.sendDocument(jid, {
             buffer: content.buffer,
             mimetype: content.mimetype ?? 'application/octet-stream',
             ...(content.fileName ? { fileName: content.fileName } : {}),
-            caption: formatCaption(title, content.caption),
+            caption: formatCaption(header, content.caption),
           });
         } else {
           const reason = formatSkipReason(content.skippedReason);
           await actions.sendText(
             jid,
-            formatCaption(`${title} (${reason})`, content.caption),
+            formatCaption(`${header} (${reason})`, content.caption),
           );
         }
         return;
       }
 
       case 'location': {
-        const header = content.live
+        const itemLabel = content.live ? 'esta localização em tempo real' : 'esta localização';
+        const fallback = content.live
           ? '🗑️ *Localizacao em tempo real apagada:*'
           : '🗑️ *Localizacao apagada:*';
+        const header = await this.resolveHeader(itemLabel, fallback);
         const lines = [header];
         if (content.name) {
           lines.push(content.name);
@@ -636,11 +664,15 @@ export class AntiDeleteGuard {
         const names = content.contacts
           .map((c) => c.displayName?.trim())
           .filter((name): name is string => Boolean(name));
-        const header =
+        const fallback =
           names.length > 0
             ? `🗑️ *Contato apagado:* ${names.join(', ')}`
             : '🗑️ *Contato apagado:*';
-        await actions.sendText(jid, header);
+        const header = await this.resolveHeader('este contato', fallback);
+        await actions.sendText(
+          jid,
+          names.length > 0 && this.options.messages ? `${header}\n${names.join(', ')}` : header,
+        );
         await actions.sendContacts(jid, {
           ...(names[0] ? { displayName: names[0] } : {}),
           contacts: content.contacts,
@@ -649,7 +681,8 @@ export class AntiDeleteGuard {
       }
 
       case 'poll': {
-        const lines = [`🗑️ *Enquete apagada:* ${content.name}`];
+        const header = await this.resolveHeader('esta enquete', `🗑️ *Enquete apagada:* ${content.name}`);
+        const lines = this.options.messages ? [header, content.name] : [header];
         for (const option of content.options) {
           lines.push(`• ${option}`);
         }
@@ -658,9 +691,10 @@ export class AntiDeleteGuard {
       }
 
       case 'unknown': {
+        const header = await this.resolveHeader('esta mensagem', '🗑️ *Mensagem apagada*');
         await actions.sendText(
           jid,
-          `🗑️ *Mensagem apagada* (tipo nao suportado: ${content.contentType})`,
+          `${header} (tipo nao suportado: ${content.contentType})`,
         );
         return;
       }

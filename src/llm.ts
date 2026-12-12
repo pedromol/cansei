@@ -20,6 +20,14 @@ export const SYSTEM_PROMPT_FAREWELL = [
   'Regras: máximo 22 palavras; tom neutro, formal e definitivo; termine com ponto final.',
 ].join(' ');
 
+export const SYSTEM_PROMPT_DELETED = [
+  'Escreva uma única frase curta em português brasileiro para servir de título antes do conteúdo recuperado.',
+  'Identifique-se claramente como a inteligência artificial responsável por gerenciar este WhatsApp.',
+  'Contexto: um conteúdo enviado nesta conversa foi apagado pelo remetente, mas já havia sido registrado e está sendo reenviado com transparência.',
+  'Objetivo: avisar de forma clara que o conteúdo apagado já foi visto/registrado e segue abaixo.',
+  'Regras: máximo 18 palavras; tom educado, transparente e direto; sem sarcasmo, sem acusação direta e sem markdown; termine com dois-pontos (:).',
+].join(' ');
+
 export const SYSTEM_PROMPT = SYSTEM_PROMPT_WARNING;
 
 export const FALLBACK_WARNING_MESSAGES: readonly string[] = [
@@ -32,6 +40,12 @@ export const FALLBACK_FAREWELL_MESSAGES: readonly string[] = [
   'Aviso da IA: devido a desativações repetidas das mensagens temporárias, este contato foi bloqueado pelo sistema.',
   'Olá! Sou o assistente de IA desta conta. Como as mensagens temporárias foram desativadas novamente, o contato foi bloqueado.',
   'Mensagem automática da IA: regras de mensagens temporárias foram descumpridas repetidamente e o contato foi bloqueado.',
+];
+
+export const FALLBACK_DELETED_TEMPLATES: readonly ((itemLabel: string) => string)[] = [
+  (itemLabel) => `Aviso da IA: já havia registrado ${itemLabel} antes da exclusão:`,
+  (itemLabel) => `Olá! Sou a IA deste WhatsApp: segue o registro de ${itemLabel} após a exclusão:`,
+  (itemLabel) => `Registro automático da IA: ${itemLabel} antes de apagar:`,
 ];
 
 export const FALLBACK_MESSAGES: readonly string[] = FALLBACK_WARNING_MESSAGES;
@@ -111,6 +125,32 @@ export function sanitizeMessage(raw: string): string | null {
   return text;
 }
 
+export function sanitizeDeletedHeader(raw: string): string | null {
+  const sanitized = sanitizeMessage(raw);
+  if (!sanitized) {
+    return null;
+  }
+
+  const cleaned = sanitized
+    .replace(/\*/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/[.!?]+$/, '')
+    .trim();
+
+  if (!cleaned) {
+    return null;
+  }
+
+  return cleaned.endsWith(':') ? cleaned : `${cleaned}:`;
+}
+
+export function pickFallbackDeletedHeader(
+  itemLabel = 'esta mensagem',
+  pick: <T>(items: readonly T[]) => T = (items) => items[randomInt(items.length)]!,
+): string {
+  return pick(FALLBACK_DELETED_TEMPLATES)(itemLabel);
+}
+
 export function pickFallbackMessage(
   kind: 'warning' | 'farewell' = 'warning',
   pick: <T>(items: readonly T[]) => T = (items) => items[randomInt(items.length)]!,
@@ -188,5 +228,39 @@ export class MessageGenerator {
     }
 
     return { text: pickFallbackMessage(kind, this.pick), source: 'fallback' };
+  }
+
+  async generateDeletedHeader(itemLabel = 'esta mensagem'): Promise<GeneratedMessage> {
+    if (!this.complete) {
+      return {
+        text: pickFallbackDeletedHeader(itemLabel, this.pick),
+        source: 'fallback',
+      };
+    }
+
+    try {
+      const raw = await this.complete({
+        model: this.options.model,
+        systemPrompt: SYSTEM_PROMPT_DELETED,
+        userPrompt: `Gere o título para o registro de ${itemLabel} após a exclusão.`,
+      });
+      const text = sanitizeDeletedHeader(raw);
+      if (text) {
+        return { text, source: 'llm' };
+      }
+      this.options.logger.warn(
+        'O titulo de mensagem apagada do LLM foi descartado por violar as regras; usando fallback.',
+      );
+    } catch (error) {
+      this.options.logger.warn(
+        { err: describeError(error) },
+        'Falha ao chamar o LLM para titulo anti-delete; usando fallback.',
+      );
+    }
+
+    return {
+      text: pickFallbackDeletedHeader(itemLabel, this.pick),
+      source: 'fallback',
+    };
   }
 }

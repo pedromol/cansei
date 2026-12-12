@@ -278,3 +278,34 @@ void test('expira entradas por TTL e faz eviction FIFO por limite de mensagens e
   assert.equal(await guard.handleRevoke(jid, 'M2'), false);
   assert.equal(guard.stats().count, 0);
 });
+
+void test('usa titulo gerado pelo LLM quando MessageGenerator e fornecido', async () => {
+  const { actions, calls } = createFakeActions();
+  const requestedLabels: string[] = [];
+
+  const guard = new AntiDeleteGuard({
+    config: createConfig(),
+    actions,
+    messages: {
+      async generateDeletedHeader(itemLabel = 'esta mensagem') {
+        requestedLabels.push(itemLabel);
+        return {
+          text: `Aviso da IA: já registrei ${itemLabel}:`,
+          source: 'llm',
+        };
+      },
+    },
+    logger: silentLogger,
+  });
+
+  const jid = '5521999999999@s.whatsapp.net';
+  guard.capture(jid, 'LLM1', { kind: 'text', text: 'segredo' });
+  await guard.handleRevoke(jid, 'LLM1');
+
+  assert.deepEqual(requestedLabels, ['esta mensagem']);
+  assert.equal(calls.length, 1);
+  assert.equal(
+    calls[0]?.payload,
+    '🗑️ *Aviso da IA: já registrei esta mensagem:*\n\nsegredo',
+  );
+});

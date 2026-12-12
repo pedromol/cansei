@@ -6,6 +6,7 @@ import {
   MAX_MESSAGE_WORDS,
   MessageGenerator,
   countWords,
+  sanitizeDeletedHeader,
   sanitizeMessage,
 } from '../src/llm.js';
 
@@ -90,4 +91,33 @@ void test('MessageGenerator cai no fallback em resposta invalida ou falha', asyn
     text: FALLBACK_MESSAGES[0],
     source: 'fallback',
   });
+});
+
+void test('generateDeletedHeader usa LLM sanitizado e cai no fallback quando falha', async () => {
+  assert.equal(
+    sanitizeDeletedHeader('"*Aviso da IA:* registrei esta imagem antes da exclusão."'),
+    'Aviso da IA: registrei esta imagem antes da exclusão:',
+  );
+
+  const generator = new MessageGenerator({
+    model: 'test',
+    logger,
+    pick: first,
+    complete: async () => 'Aviso da IA: já havia registrado esta imagem antes da exclusão.',
+  });
+
+  const ok = await generator.generateDeletedHeader('esta imagem');
+  assert.equal(ok.source, 'llm');
+  assert.equal(ok.text, 'Aviso da IA: já havia registrado esta imagem antes da exclusão:');
+
+  const noKey = new MessageGenerator({
+    model: 'test',
+    logger,
+    pick: first,
+  });
+  const fallback = await noKey.generateDeletedHeader('este áudio');
+  assert.equal(fallback.source, 'fallback');
+  assert.match(fallback.text, /IA/);
+  assert.match(fallback.text, /este áudio/);
+  assert.ok(fallback.text.endsWith(':'));
 });

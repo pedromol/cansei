@@ -281,6 +281,7 @@ const antiDeleteActions: AntiDeleteActions = {
 const antiDelete = new AntiDeleteGuard({
   config,
   actions: antiDeleteActions,
+  messages,
   logger,
   resolveJid: (jid) => lidToPn.get(jid) ?? pnToLid.get(jid),
 });

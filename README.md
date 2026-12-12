@@ -32,7 +32,7 @@ Para conversas antigas onde as mensagens temporárias nunca foram ativadas (`exp
 
 Quando `ANTI_DELETE_ENABLED=true` (padrão), o bot mantém um cache **estritamente em memória** das mensagens recebidas em conversas 1-a-1 monitoradas (texto, imagens, vídeos, áudios/mensagens de voz, figurinhas, documentos, localizações, contatos e enquetes):
 - Se o remetente usar **"Apagar para todos"** (`REVOKE`), o bot responde imediatamente **no próprio chat** com o conteúdo original recuperado.
-- **Escopo 1-a-1:** grupos, broadcasts e contatos em `EXCLUDED_JIDS` são ignorados.
+- **Escopo 1-a-1 independente:** por padrão monitora **todos** os contatos individuais (`ANTI_DELETE_ALLOWED_JIDS=*`), independente de `ALLOWED_JIDS`/`EXCLUDED_JIDS`; grupos, broadcasts e contatos em `ANTI_DELETE_EXCLUDED_JIDS` são ignorados.
 - **Privacidade e limites:** nenhum conteúdo de mensagem é gravado em disco ou nos logs; o cache respeita TTL (`ANTI_DELETE_TTL_HOURS`), limite por mídia (`ANTI_DELETE_MAX_MEDIA_MB`), limite total em RAM (`ANTI_DELETE_MAX_CACHE_MB`) e quantidade máxima (`ANTI_DELETE_MAX_MESSAGES`).
 
 ### Suporte a Wildcard e Lista de Exceções
@@ -100,6 +100,8 @@ OPENAI_MAX_TOKENS=60
 TELEGRAM_BOT_TOKEN=
 TELEGRAM_CHAT_ID=
 ANTI_DELETE_ENABLED=true
+ANTI_DELETE_ALLOWED_JIDS=*
+ANTI_DELETE_EXCLUDED_JIDS=
 ANTI_DELETE_TTL_HOURS=48
 ANTI_DELETE_MAX_CACHE_MB=64
 ANTI_DELETE_MAX_MEDIA_MB=15
@@ -125,6 +127,8 @@ LOG_LEVEL=info
 | `TELEGRAM_BOT_TOKEN` | Não | - | Token do bot do Telegram para notificações de auditoria. |
 | `TELEGRAM_CHAT_ID` | Não | - | Chat ID de destino das notificações no Telegram. |
 | `ANTI_DELETE_ENABLED` | Não | `true` | Ativa ou desativa o reenvio de mensagens apagadas em conversas 1-a-1. |
+| `ANTI_DELETE_ALLOWED_JIDS` | Não | `*` | `*` para todos os contatos individuais ou lista separada por vírgula (independente de `ALLOWED_JIDS`). |
+| `ANTI_DELETE_EXCLUDED_JIDS` | Não | - | Lista opcional de contatos isentos do anti-delete. |
 | `ANTI_DELETE_TTL_HOURS` | Não | `48` | Tempo (em horas) que cada mensagem permanece no cache em memória. |
 | `ANTI_DELETE_MAX_CACHE_MB` | Não | `64` | Limite máximo total (em MB) do cache anti-delete em memória. |
 | `ANTI_DELETE_MAX_MEDIA_MB` | Não | `15` | Tamanho máximo (em MB) por arquivo de mídia baixado para o cache. |

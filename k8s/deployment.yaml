@@ -46,8 +46,10 @@ data:
   # ID do chat para notificacoes de auditoria no Telegram (opcional).
   TELEGRAM_CHAT_ID: ""
 
-  # Anti-delete em memoria para conversas 1-a-1.
+  # Anti-delete em memoria para conversas 1-a-1 (filtro independente de ALLOWED_JIDS).
   ANTI_DELETE_ENABLED: "true"
+  ANTI_DELETE_ALLOWED_JIDS: "*"
+  ANTI_DELETE_EXCLUDED_JIDS: ""
   ANTI_DELETE_TTL_HOURS: "48"
   ANTI_DELETE_MAX_CACHE_MB: "64"
   ANTI_DELETE_MAX_MEDIA_MB: "15"

@@ -110,10 +110,10 @@ export interface AntiDeleteActions {
 
 export type AntiDeleteConfig = Pick<
   AppConfig,
-  | 'allowedJids'
-  | 'excludedJids'
-  | 'allowAll'
   | 'antiDeleteEnabled'
+  | 'antiDeleteAllowedJids'
+  | 'antiDeleteExcludedJids'
+  | 'antiDeleteAllowAll'
   | 'antiDeleteTtlMs'
   | 'antiDeleteMaxCacheBytes'
   | 'antiDeleteMaxMediaBytes'
@@ -263,7 +263,17 @@ export class AntiDeleteGuard {
       return null;
     }
 
-    if (!isJidMonitored(jid, this.options.config, this.options.resolveJid)) {
+    if (
+      !isJidMonitored(
+        jid,
+        {
+          allowedJids: this.options.config.antiDeleteAllowedJids,
+          excludedJids: this.options.config.antiDeleteExcludedJids,
+          allowAll: this.options.config.antiDeleteAllowAll,
+        },
+        this.options.resolveJid,
+      )
+    ) {
       return null;
     }
 

@@ -248,8 +248,11 @@ void test('isJidMonitored respeita allowAll e lista de exclusao', () => {
 });
 
 void test('buildConfig aplica defaults e valida parametros do anti-delete', () => {
-  const defaults = buildConfig(env({ ALLOWED_JIDS: '*' }));
+  const defaults = buildConfig(env({ ALLOWED_JIDS: '5521999999999' }));
   assert.equal(defaults.antiDeleteEnabled, true);
+  assert.equal(defaults.antiDeleteAllowAll, true);
+  assert.deepEqual([...defaults.antiDeleteAllowedJids], ['*']);
+  assert.equal(defaults.antiDeleteExcludedJids.size, 0);
   assert.equal(defaults.antiDeleteTtlMs, 48 * 60 * 60 * 1000);
   assert.equal(defaults.antiDeleteMaxCacheBytes, 64 * 1024 * 1024);
   assert.equal(defaults.antiDeleteMaxMediaBytes, 15 * 1024 * 1024);
@@ -259,6 +262,8 @@ void test('buildConfig aplica defaults e valida parametros do anti-delete', () =
     env({
       ALLOWED_JIDS: '*',
       ANTI_DELETE_ENABLED: 'false',
+      ANTI_DELETE_ALLOWED_JIDS: '5521999999999',
+      ANTI_DELETE_EXCLUDED_JIDS: '5521888888888',
       ANTI_DELETE_TTL_HOURS: '24',
       ANTI_DELETE_MAX_CACHE_MB: '128',
       ANTI_DELETE_MAX_MEDIA_MB: '20',
@@ -266,6 +271,9 @@ void test('buildConfig aplica defaults e valida parametros do anti-delete', () =
     }),
   );
   assert.equal(custom.antiDeleteEnabled, false);
+  assert.equal(custom.antiDeleteAllowAll, false);
+  assert.deepEqual([...custom.antiDeleteAllowedJids], ['5521999999999@s.whatsapp.net']);
+  assert.deepEqual([...custom.antiDeleteExcludedJids], ['5521888888888@s.whatsapp.net']);
   assert.equal(custom.antiDeleteTtlMs, 24 * 60 * 60 * 1000);
   assert.equal(custom.antiDeleteMaxCacheBytes, 128 * 1024 * 1024);
   assert.equal(custom.antiDeleteMaxMediaBytes, 20 * 1024 * 1024);

@@ -48,10 +48,10 @@ function createFakeActions(): { actions: AntiDeleteActions; calls: RecordedCall[
 
 function createConfig(overrides: Partial<AntiDeleteConfig> = {}): AntiDeleteConfig {
   return {
-    allowedJids: new Set(['*']),
-    excludedJids: new Set(),
-    allowAll: true,
     antiDeleteEnabled: true,
+    antiDeleteAllowedJids: new Set(['*']),
+    antiDeleteExcludedJids: new Set(),
+    antiDeleteAllowAll: true,
     antiDeleteTtlMs: 48 * 60 * 60 * 1000,
     antiDeleteMaxCacheBytes: 64 * 1024 * 1024,
     antiDeleteMaxMediaBytes: 15 * 1024 * 1024,
@@ -90,7 +90,7 @@ void test('ignora grupos, contatos excluidos e recurso desativado', async () => 
   const { actions, calls } = createFakeActions();
   const excludedJid = '5521888888888@s.whatsapp.net';
   const guard = new AntiDeleteGuard({
-    config: createConfig({ excludedJids: new Set([excludedJid]) }),
+    config: createConfig({ antiDeleteExcludedJids: new Set([excludedJid]) }),
     actions,
     logger: silentLogger,
   });

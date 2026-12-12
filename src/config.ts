@@ -56,6 +56,9 @@ export interface AppConfig {
   telegramBotToken?: string;
   telegramChatId?: string;
   antiDeleteEnabled: boolean;
+  antiDeleteAllowedJids: ReadonlySet<string>;
+  antiDeleteExcludedJids: ReadonlySet<string>;
+  antiDeleteAllowAll: boolean;
   antiDeleteTtlMs: number;
   antiDeleteMaxCacheBytes: number;
   antiDeleteMaxMediaBytes: number;
@@ -399,6 +402,15 @@ export function buildConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const telegramChatId = readString(env, 'TELEGRAM_CHAT_ID');
 
   const antiDeleteEnabled = readBoolean(env, 'ANTI_DELETE_ENABLED', DEFAULT_ANTI_DELETE_ENABLED);
+  const antiDeleteExcludedJids = parseJidList(
+    env.ANTI_DELETE_EXCLUDED_JIDS,
+    'ANTI_DELETE_EXCLUDED_JIDS',
+  );
+  const antiDeleteAllowedJids = parseAllowedJids(
+    readString(env, 'ANTI_DELETE_ALLOWED_JIDS') ?? '*',
+    antiDeleteExcludedJids.size > 0,
+  );
+  const antiDeleteAllowAll = antiDeleteAllowedJids.has('*');
   const antiDeleteTtlHours = readInteger(
     env,
     'ANTI_DELETE_TTL_HOURS',
@@ -448,6 +460,9 @@ export function buildConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ...(telegramBotToken ? { telegramBotToken } : {}),
     ...(telegramChatId ? { telegramChatId } : {}),
     antiDeleteEnabled,
+    antiDeleteAllowedJids,
+    antiDeleteExcludedJids,
+    antiDeleteAllowAll,
     antiDeleteTtlMs: antiDeleteTtlHours * 60 * 60 * 1000,
     antiDeleteMaxCacheBytes: antiDeleteMaxCacheMb * 1024 * 1024,
     antiDeleteMaxMediaBytes: antiDeleteMaxMediaMb * 1024 * 1024,

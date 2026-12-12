@@ -1010,6 +1010,11 @@ async function main(): Promise<void> {
       openaiConfigured: Boolean(config.openaiApiKey),
       telegramConfigured: notifier.enabled,
       antiDeleteEnabled: config.antiDeleteEnabled,
+      antiDeleteAllowAll: config.antiDeleteAllowAll,
+      antiDeleteAllowedContacts: config.antiDeleteAllowAll
+        ? 'all'
+        : config.antiDeleteAllowedJids.size,
+      antiDeleteExcludedContacts: config.antiDeleteExcludedJids.size,
       antiDeleteTtlHours: config.antiDeleteTtlMs / 3_600_000,
       antiDeleteMaxCacheMb: config.antiDeleteMaxCacheBytes / (1024 * 1024),
       antiDeleteMaxMediaMb: config.antiDeleteMaxMediaBytes / (1024 * 1024),

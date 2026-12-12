@@ -25,6 +25,11 @@ const DEFAULT_OPENAI_TIMEOUT_MS = 8_000;
 const DEFAULT_OPENAI_MAX_RETRIES = 0;
 const DEFAULT_OPENAI_TEMPERATURE = 1.05;
 const DEFAULT_OPENAI_MAX_TOKENS = 60;
+const DEFAULT_ANTI_DELETE_ENABLED = true;
+const DEFAULT_ANTI_DELETE_TTL_HOURS = 48;
+const DEFAULT_ANTI_DELETE_MAX_CACHE_MB = 64;
+const DEFAULT_ANTI_DELETE_MAX_MEDIA_MB = 15;
+const DEFAULT_ANTI_DELETE_MAX_MESSAGES = 2_000;
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -50,6 +55,11 @@ export interface AppConfig {
   openaiMaxTokens: number;
   telegramBotToken?: string;
   telegramChatId?: string;
+  antiDeleteEnabled: boolean;
+  antiDeleteTtlMs: number;
+  antiDeleteMaxCacheBytes: number;
+  antiDeleteMaxMediaBytes: number;
+  antiDeleteMaxMessages: number;
   logLevel: string;
   authDir: string;
   dataDir: string;
@@ -222,6 +232,25 @@ function readString(env: NodeJS.ProcessEnv, key: string): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
+function readBoolean(env: NodeJS.ProcessEnv, key: string, fallback: boolean): boolean {
+  const raw = readString(env, key);
+  if (raw === undefined) {
+    return fallback;
+  }
+
+  const normalized = raw.toLowerCase();
+  if (normalized === 'true' || normalized === '1' || normalized === 'yes' || normalized === 'sim') {
+    return true;
+  }
+  if (normalized === 'false' || normalized === '0' || normalized === 'no' || normalized === 'nao') {
+    return false;
+  }
+
+  throw new ConfigError(
+    `${key} deve ser um booleano (true/false). Valor recebido: "${raw}".`,
+  );
+}
+
 function readUrl(env: NodeJS.ProcessEnv, key: string, fallback: string): string {
   const raw = readString(env, key);
   if (raw === undefined) {
@@ -369,6 +398,38 @@ export function buildConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const telegramBotToken = readString(env, 'TELEGRAM_BOT_TOKEN') ?? readString(env, 'TELEGRAM_TOKEN');
   const telegramChatId = readString(env, 'TELEGRAM_CHAT_ID');
 
+  const antiDeleteEnabled = readBoolean(env, 'ANTI_DELETE_ENABLED', DEFAULT_ANTI_DELETE_ENABLED);
+  const antiDeleteTtlHours = readInteger(
+    env,
+    'ANTI_DELETE_TTL_HOURS',
+    DEFAULT_ANTI_DELETE_TTL_HOURS,
+    { min: 1, max: 24 * 7 },
+  );
+  const antiDeleteMaxCacheMb = readInteger(
+    env,
+    'ANTI_DELETE_MAX_CACHE_MB',
+    DEFAULT_ANTI_DELETE_MAX_CACHE_MB,
+    { min: 1, max: 512 },
+  );
+  const antiDeleteMaxMediaMb = readInteger(
+    env,
+    'ANTI_DELETE_MAX_MEDIA_MB',
+    DEFAULT_ANTI_DELETE_MAX_MEDIA_MB,
+    { min: 1, max: 100 },
+  );
+  const antiDeleteMaxMessages = readInteger(
+    env,
+    'ANTI_DELETE_MAX_MESSAGES',
+    DEFAULT_ANTI_DELETE_MAX_MESSAGES,
+    { min: 10, max: 50_000 },
+  );
+
+  if (antiDeleteMaxMediaMb > antiDeleteMaxCacheMb) {
+    throw new ConfigError(
+      `ANTI_DELETE_MAX_MEDIA_MB (${antiDeleteMaxMediaMb}) nao pode ser maior que ANTI_DELETE_MAX_CACHE_MB (${antiDeleteMaxCacheMb}).`,
+    );
+  }
+
   return {
     allowedJids,
     excludedJids,
@@ -386,6 +447,11 @@ export function buildConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     openaiMaxTokens,
     ...(telegramBotToken ? { telegramBotToken } : {}),
     ...(telegramChatId ? { telegramChatId } : {}),
+    antiDeleteEnabled,
+    antiDeleteTtlMs: antiDeleteTtlHours * 60 * 60 * 1000,
+    antiDeleteMaxCacheBytes: antiDeleteMaxCacheMb * 1024 * 1024,
+    antiDeleteMaxMediaBytes: antiDeleteMaxMediaMb * 1024 * 1024,
+    antiDeleteMaxMessages,
     logLevel,
     authDir,
     dataDir,

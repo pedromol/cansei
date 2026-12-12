@@ -246,3 +246,45 @@ void test('isJidMonitored respeita allowAll e lista de exclusao', () => {
     true,
   );
 });
+
+void test('buildConfig aplica defaults e valida parametros do anti-delete', () => {
+  const defaults = buildConfig(env({ ALLOWED_JIDS: '*' }));
+  assert.equal(defaults.antiDeleteEnabled, true);
+  assert.equal(defaults.antiDeleteTtlMs, 48 * 60 * 60 * 1000);
+  assert.equal(defaults.antiDeleteMaxCacheBytes, 64 * 1024 * 1024);
+  assert.equal(defaults.antiDeleteMaxMediaBytes, 15 * 1024 * 1024);
+  assert.equal(defaults.antiDeleteMaxMessages, 2_000);
+
+  const custom = buildConfig(
+    env({
+      ALLOWED_JIDS: '*',
+      ANTI_DELETE_ENABLED: 'false',
+      ANTI_DELETE_TTL_HOURS: '24',
+      ANTI_DELETE_MAX_CACHE_MB: '128',
+      ANTI_DELETE_MAX_MEDIA_MB: '20',
+      ANTI_DELETE_MAX_MESSAGES: '500',
+    }),
+  );
+  assert.equal(custom.antiDeleteEnabled, false);
+  assert.equal(custom.antiDeleteTtlMs, 24 * 60 * 60 * 1000);
+  assert.equal(custom.antiDeleteMaxCacheBytes, 128 * 1024 * 1024);
+  assert.equal(custom.antiDeleteMaxMediaBytes, 20 * 1024 * 1024);
+  assert.equal(custom.antiDeleteMaxMessages, 500);
+
+  assert.throws(
+    () => buildConfig(env({ ALLOWED_JIDS: '*', ANTI_DELETE_ENABLED: 'talvez' })),
+    /ANTI_DELETE_ENABLED deve ser um booleano/,
+  );
+
+  assert.throws(
+    () =>
+      buildConfig(
+        env({
+          ALLOWED_JIDS: '*',
+          ANTI_DELETE_MAX_CACHE_MB: '10',
+          ANTI_DELETE_MAX_MEDIA_MB: '20',
+        }),
+      ),
+    /ANTI_DELETE_MAX_MEDIA_MB .* nao pode ser maior que ANTI_DELETE_MAX_CACHE_MB/,
+  );
+});

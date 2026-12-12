@@ -2,7 +2,9 @@ import { randomInt } from 'node:crypto';
 import makeWASocket, {
   Browsers,
   DisconnectReason,
+  downloadMediaMessage,
   fetchLatestWaWebVersion,
+  getContentType,
   isJidBroadcast,
   isJidGroup,
   isJidNewsletter,
@@ -12,10 +14,16 @@ import makeWASocket, {
   useMultiFileAuthState,
   type Chat,
   type ConnectionState,
+  type WAMessage,
   type WASocket,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import qrcodeTerminal from 'qrcode-terminal';
+import {
+  AntiDeleteGuard,
+  type AntiDeleteActions,
+  type CapturedContent,
+} from './antidelete.js';
 import { ConfigError, ensureRuntimeDirs, loadConfig, type AppConfig } from './config.js';
 import { EphemeralGuard, type GuardActions } from './guard.js';
 import { MessageGenerator } from './llm.js';
@@ -196,6 +204,86 @@ const guard = new EphemeralGuard({
   resolveJid: (jid) => lidToPn.get(jid) ?? pnToLid.get(jid),
 });
 
+const antiDeleteActions: AntiDeleteActions = {
+  async sendText(jid, text) {
+    const sock = await waitForSocket();
+    await sock.sendMessage(jid, { text });
+  },
+  async sendImage(jid, payload) {
+    const sock = await waitForSocket();
+    await sock.sendMessage(jid, {
+      image: payload.buffer,
+      ...(payload.caption ? { caption: payload.caption } : {}),
+      ...(payload.mimetype ? { mimetype: payload.mimetype } : {}),
+    });
+  },
+  async sendVideo(jid, payload) {
+    const sock = await waitForSocket();
+    await sock.sendMessage(jid, {
+      video: payload.buffer,
+      ...(payload.caption ? { caption: payload.caption } : {}),
+      ...(payload.mimetype ? { mimetype: payload.mimetype } : {}),
+      ...(payload.gifPlayback ? { gifPlayback: true } : {}),
+      ...(payload.ptv ? { ptv: true } : {}),
+    });
+  },
+  async sendAudio(jid, payload) {
+    const sock = await waitForSocket();
+    await sock.sendMessage(jid, {
+      audio: payload.buffer,
+      mimetype: payload.mimetype ?? 'audio/ogg; codecs=opus',
+      ...(payload.ptt !== undefined ? { ptt: payload.ptt } : {}),
+      ...(payload.seconds !== undefined ? { seconds: payload.seconds } : {}),
+    });
+  },
+  async sendSticker(jid, payload) {
+    const sock = await waitForSocket();
+    await sock.sendMessage(jid, {
+      sticker: payload.buffer,
+      ...(payload.isAnimated !== undefined ? { isAnimated: payload.isAnimated } : {}),
+    });
+  },
+  async sendDocument(jid, payload) {
+    const sock = await waitForSocket();
+    await sock.sendMessage(jid, {
+      document: payload.buffer,
+      mimetype: payload.mimetype,
+      ...(payload.fileName ? { fileName: payload.fileName } : {}),
+      ...(payload.caption ? { caption: payload.caption } : {}),
+    });
+  },
+  async sendLocation(jid, payload) {
+    const sock = await waitForSocket();
+    await sock.sendMessage(jid, {
+      location: {
+        degreesLatitude: payload.latitude,
+        degreesLongitude: payload.longitude,
+        ...(payload.name ? { name: payload.name } : {}),
+        ...(payload.address ? { address: payload.address } : {}),
+      },
+    });
+  },
+  async sendContacts(jid, payload) {
+    const sock = await waitForSocket();
+    await sock.sendMessage(jid, {
+      contacts: {
+        ...(payload.displayName ? { displayName: payload.displayName } : {}),
+        contacts: payload.contacts.map((contact) => ({
+          ...(contact.displayName ? { displayName: contact.displayName } : {}),
+          vcard: contact.vcard,
+        })),
+      },
+    });
+  },
+};
+
+const antiDelete = new AntiDeleteGuard({
+  config,
+  actions: antiDeleteActions,
+  logger,
+  resolveJid: (jid) => lidToPn.get(jid) ?? pnToLid.get(jid),
+});
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -286,6 +374,242 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function readNumericField(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === 'bigint') {
+    return Number(value);
+  }
+  if (value && typeof value === 'object' && 'toNumber' in value) {
+    const fn = (value as { toNumber?: unknown }).toNumber;
+    if (typeof fn === 'function') {
+      const converted = (fn as () => number).call(value);
+      return Number.isFinite(converted) ? converted : undefined;
+    }
+  }
+  return undefined;
+}
+
+function isViewOnceWrapper(message: proto.IMessage | null | undefined): boolean {
+  if (!message) {
+    return false;
+  }
+  if (
+    message.viewOnceMessage ||
+    message.viewOnceMessageV2 ||
+    message.viewOnceMessageV2Extension
+  ) {
+    return true;
+  }
+  const ephemeralInner = message.ephemeralMessage?.message;
+  return Boolean(
+    ephemeralInner?.viewOnceMessage ||
+      ephemeralInner?.viewOnceMessageV2 ||
+      ephemeralInner?.viewOnceMessageV2Extension,
+  );
+}
+
+async function downloadMediaSafely(
+  sock: WASocket,
+  msg: WAMessage,
+  declaredLength: number | undefined,
+): Promise<{ buffer?: Buffer; skippedReason?: 'too_large' | 'download_failed' }> {
+  if (declaredLength !== undefined && declaredLength > config.antiDeleteMaxMediaBytes) {
+    return { skippedReason: 'too_large' };
+  }
+
+  try {
+    const buffer = await downloadMediaMessage(
+      msg,
+      'buffer',
+      {},
+      {
+        logger: baileysLogger,
+        reuploadRequest: sock.updateMediaMessage,
+      },
+    );
+    if (buffer.byteLength > config.antiDeleteMaxMediaBytes) {
+      return { skippedReason: 'too_large' };
+    }
+    return { buffer };
+  } catch (error) {
+    logger.warn(
+      { err: describeError(error), messageId: msg.key?.id },
+      'Falha ao baixar midia para o cache anti-delete.',
+    );
+    return { skippedReason: 'download_failed' };
+  }
+}
+
+async function extractCapturedContent(
+  sock: WASocket,
+  msg: WAMessage,
+  content: proto.IMessage,
+): Promise<CapturedContent | null> {
+  const contentType = getContentType(content);
+  if (
+    !contentType ||
+    contentType === 'protocolMessage' ||
+    contentType === 'reactionMessage' ||
+    contentType === 'senderKeyDistributionMessage' ||
+    contentType === 'messageContextInfo'
+  ) {
+    return null;
+  }
+
+  const viewOnce = isViewOnceWrapper(msg.message);
+
+  if (typeof content.conversation === 'string' && content.conversation.length > 0) {
+    return { kind: 'text', text: content.conversation };
+  }
+
+  if (content.extendedTextMessage?.text) {
+    return { kind: 'text', text: content.extendedTextMessage.text };
+  }
+
+  if (content.imageMessage) {
+    const img = content.imageMessage;
+    const media = await downloadMediaSafely(sock, msg, readNumericField(img.fileLength));
+    return {
+      kind: 'image',
+      ...(media.buffer ? { buffer: media.buffer } : {}),
+      ...(media.skippedReason ? { skippedReason: media.skippedReason } : {}),
+      ...(img.mimetype ? { mimetype: img.mimetype } : {}),
+      ...(img.caption ? { caption: img.caption } : {}),
+      ...(viewOnce || img.viewOnce ? { viewOnce: true } : {}),
+    };
+  }
+
+  const videoMsg = content.videoMessage ?? content.ptvMessage;
+  if (videoMsg) {
+    const isPtv = Boolean(content.ptvMessage && !content.videoMessage);
+    const media = await downloadMediaSafely(sock, msg, readNumericField(videoMsg.fileLength));
+    return {
+      kind: 'video',
+      ...(media.buffer ? { buffer: media.buffer } : {}),
+      ...(media.skippedReason ? { skippedReason: media.skippedReason } : {}),
+      ...(videoMsg.mimetype ? { mimetype: videoMsg.mimetype } : {}),
+      ...(videoMsg.caption ? { caption: videoMsg.caption } : {}),
+      ...(videoMsg.gifPlayback ? { gifPlayback: true } : {}),
+      ...(isPtv ? { ptv: true } : {}),
+      ...(viewOnce || videoMsg.viewOnce ? { viewOnce: true } : {}),
+    };
+  }
+
+  if (content.audioMessage) {
+    const aud = content.audioMessage;
+    const media = await downloadMediaSafely(sock, msg, readNumericField(aud.fileLength));
+    return {
+      kind: 'audio',
+      ...(media.buffer ? { buffer: media.buffer } : {}),
+      ...(media.skippedReason ? { skippedReason: media.skippedReason } : {}),
+      ...(aud.mimetype ? { mimetype: aud.mimetype } : {}),
+      ...(aud.ptt !== null && aud.ptt !== undefined ? { ptt: Boolean(aud.ptt) } : {}),
+      ...(typeof aud.seconds === 'number' ? { seconds: aud.seconds } : {}),
+      ...(viewOnce || aud.viewOnce ? { viewOnce: true } : {}),
+    };
+  }
+
+  if (content.stickerMessage) {
+    const stk = content.stickerMessage;
+    const media = await downloadMediaSafely(sock, msg, readNumericField(stk.fileLength));
+    return {
+      kind: 'sticker',
+      ...(media.buffer ? { buffer: media.buffer } : {}),
+      ...(media.skippedReason ? { skippedReason: media.skippedReason } : {}),
+      ...(stk.mimetype ? { mimetype: stk.mimetype } : {}),
+      ...(stk.isAnimated !== null && stk.isAnimated !== undefined
+        ? { isAnimated: Boolean(stk.isAnimated) }
+        : {}),
+    };
+  }
+
+  if (content.documentMessage) {
+    const doc = content.documentMessage;
+    const media = await downloadMediaSafely(sock, msg, readNumericField(doc.fileLength));
+    return {
+      kind: 'document',
+      ...(media.buffer ? { buffer: media.buffer } : {}),
+      ...(media.skippedReason ? { skippedReason: media.skippedReason } : {}),
+      ...(doc.mimetype ? { mimetype: doc.mimetype } : {}),
+      ...(doc.fileName ? { fileName: doc.fileName } : {}),
+      ...(doc.caption ? { caption: doc.caption } : {}),
+    };
+  }
+
+  if (content.locationMessage) {
+    const loc = content.locationMessage;
+    if (
+      typeof loc.degreesLatitude === 'number' &&
+      typeof loc.degreesLongitude === 'number'
+    ) {
+      return {
+        kind: 'location',
+        latitude: loc.degreesLatitude,
+        longitude: loc.degreesLongitude,
+        ...(loc.name ? { name: loc.name } : {}),
+        ...(loc.address ? { address: loc.address } : {}),
+      };
+    }
+  }
+
+  if (content.liveLocationMessage) {
+    const loc = content.liveLocationMessage;
+    if (
+      typeof loc.degreesLatitude === 'number' &&
+      typeof loc.degreesLongitude === 'number'
+    ) {
+      return {
+        kind: 'location',
+        latitude: loc.degreesLatitude,
+        longitude: loc.degreesLongitude,
+        ...(loc.caption ? { caption: loc.caption } : {}),
+        live: true,
+      };
+    }
+  }
+
+  if (content.contactMessage?.vcard) {
+    return {
+      kind: 'contact',
+      contacts: [
+        {
+          ...(content.contactMessage.displayName
+            ? { displayName: content.contactMessage.displayName }
+            : {}),
+          vcard: content.contactMessage.vcard,
+        },
+      ],
+    };
+  }
+
+  if (content.contactsArrayMessage?.contacts?.length) {
+    const contacts = content.contactsArrayMessage.contacts
+      .filter((c): c is proto.Message.IContactMessage & { vcard: string } => Boolean(c.vcard))
+      .map((c) => ({
+        ...(c.displayName ? { displayName: c.displayName } : {}),
+        vcard: c.vcard,
+      }));
+    if (contacts.length > 0) {
+      return { kind: 'contact', contacts };
+    }
+  }
+
+  const poll =
+    content.pollCreationMessage ??
+    content.pollCreationMessageV2 ??
+    content.pollCreationMessageV3;
+  if (poll?.name) {
+    const options = (poll.options ?? [])
+      .map((opt) => opt.optionName)
+      .filter((name): name is string => typeof name === 'string' && name.length > 0);
+    return { kind: 'poll', name: poll.name, options };
+  }
+
+  return { kind: 'unknown', contentType: String(contentType) };
+}
+
 function getStatusCode(error: unknown): number | undefined {
   const output = asRecord(asRecord(error)?.output);
   const statusCode = output?.statusCode;
@@ -361,6 +685,19 @@ function bindSocketEvents(sock: WASocket): void {
       const protocolMsg = content?.protocolMessage;
       if (
         protocolMsg &&
+        protocolMsg.type === proto.Message.ProtocolMessage.Type.REVOKE
+      ) {
+        const revokedId = protocolMsg.key?.id;
+        if (revokedId && !msg.key?.fromMe && !protocolMsg.key?.fromMe) {
+          void antiDelete.handleRevoke(rawJid, revokedId).catch((error: unknown) => {
+            logger.error(
+              { err: describeError(error), jid: rawJid, messageId: revokedId },
+              'Falha ao processar mensagem apagada.',
+            );
+          });
+        }
+      } else if (
+        protocolMsg &&
         (protocolMsg.type === proto.Message.ProtocolMessage.Type.EPHEMERAL_SETTING ||
           protocolMsg.type === proto.Message.ProtocolMessage.Type.EPHEMERAL_SYNC_RESPONSE ||
           protocolMsg.ephemeralExpiration !== undefined)
@@ -385,6 +722,22 @@ function bindSocketEvents(sock: WASocket): void {
               'Falha ao verificar/ativar efemero em mensagem normal.',
             );
           });
+        }
+
+        const messageId = msg.key?.id;
+        if (messageId && content && antiDelete.shouldMonitor(rawJid)) {
+          const tsSec = readNumericField(msg.messageTimestamp);
+          const msgAgeMs = tsSec !== undefined ? Date.now() - tsSec * 1000 : 0;
+          if (msgAgeMs <= config.antiDeleteTtlMs) {
+            void antiDelete
+              .captureAsync(rawJid, messageId, () => extractCapturedContent(sock, msg, content))
+              .catch((error: unknown) => {
+                logger.error(
+                  { err: describeError(error), jid: rawJid, messageId },
+                  'Falha inesperada ao capturar mensagem para anti-delete.',
+                );
+              });
+          }
         }
       }
     }
@@ -616,6 +969,8 @@ async function shutdown(exitCode: number): Promise<void> {
       logger.error({ err: describeError(error) }, 'Falha ao encerrar o guard.');
     }
 
+    antiDelete.clear();
+
     try {
       await state.save();
     } catch (error) {
@@ -654,6 +1009,11 @@ async function main(): Promise<void> {
       maxDelayMinutes: config.maxDelayMs / 60_000,
       openaiConfigured: Boolean(config.openaiApiKey),
       telegramConfigured: notifier.enabled,
+      antiDeleteEnabled: config.antiDeleteEnabled,
+      antiDeleteTtlHours: config.antiDeleteTtlMs / 3_600_000,
+      antiDeleteMaxCacheMb: config.antiDeleteMaxCacheBytes / (1024 * 1024),
+      antiDeleteMaxMediaMb: config.antiDeleteMaxMediaBytes / (1024 * 1024),
+      antiDeleteMaxMessages: config.antiDeleteMaxMessages,
     },
     'Configuracao carregada.',
   );

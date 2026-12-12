@@ -28,6 +28,13 @@ Para conversas antigas onde as mensagens temporárias nunca foram ativadas (`exp
 - Ao receber qualquer mensagem normal do contato (texto, áudio, mídia, etc.), o bot ativa automaticamente a duração de 7 dias em silêncio.
 - **Sem penalidade:** A ativação é silenciosa e não contabiliza infrações nem envia avisos de advertência.
 
+### Anti-delete em conversas individuais (em memória)
+
+Quando `ANTI_DELETE_ENABLED=true` (padrão), o bot mantém um cache **estritamente em memória** das mensagens recebidas em conversas 1-a-1 monitoradas (texto, imagens, vídeos, áudios/mensagens de voz, figurinhas, documentos, localizações, contatos e enquetes):
+- Se o remetente usar **"Apagar para todos"** (`REVOKE`), o bot responde imediatamente **no próprio chat** com o conteúdo original recuperado.
+- **Escopo 1-a-1:** grupos, broadcasts e contatos em `EXCLUDED_JIDS` são ignorados.
+- **Privacidade e limites:** nenhum conteúdo de mensagem é gravado em disco ou nos logs; o cache respeita TTL (`ANTI_DELETE_TTL_HOURS`), limite por mídia (`ANTI_DELETE_MAX_MEDIA_MB`), limite total em RAM (`ANTI_DELETE_MAX_CACHE_MB`) e quantidade máxima (`ANTI_DELETE_MAX_MESSAGES`).
+
 ### Suporte a Wildcard e Lista de Exceções
 
 - **Modo Global:** Defina `ALLOWED_JIDS=*` para proteger todas as conversas individuais da conta.
@@ -92,6 +99,11 @@ OPENAI_TEMPERATURE=1.05
 OPENAI_MAX_TOKENS=60
 TELEGRAM_BOT_TOKEN=
 TELEGRAM_CHAT_ID=
+ANTI_DELETE_ENABLED=true
+ANTI_DELETE_TTL_HOURS=48
+ANTI_DELETE_MAX_CACHE_MB=64
+ANTI_DELETE_MAX_MEDIA_MB=15
+ANTI_DELETE_MAX_MESSAGES=2000
 LOG_LEVEL=info
 ```
 
@@ -112,6 +124,11 @@ LOG_LEVEL=info
 | `OPENAI_MAX_TOKENS` | Não | `60` | Limite máximo de tokens gerados. |
 | `TELEGRAM_BOT_TOKEN` | Não | - | Token do bot do Telegram para notificações de auditoria. |
 | `TELEGRAM_CHAT_ID` | Não | - | Chat ID de destino das notificações no Telegram. |
+| `ANTI_DELETE_ENABLED` | Não | `true` | Ativa ou desativa o reenvio de mensagens apagadas em conversas 1-a-1. |
+| `ANTI_DELETE_TTL_HOURS` | Não | `48` | Tempo (em horas) que cada mensagem permanece no cache em memória. |
+| `ANTI_DELETE_MAX_CACHE_MB` | Não | `64` | Limite máximo total (em MB) do cache anti-delete em memória. |
+| `ANTI_DELETE_MAX_MEDIA_MB` | Não | `15` | Tamanho máximo (em MB) por arquivo de mídia baixado para o cache. |
+| `ANTI_DELETE_MAX_MESSAGES` | Não | `2000` | Quantidade máxima de mensagens mantidas simultaneamente no cache. |
 | `LOG_LEVEL` | Não | `info` | Nível de log: `fatal`, `error`, `warn`, `info`, `debug`, `trace` ou `silent`. |
 | `AUTH_DIR` | Não | `auth` | Diretório onde a sessão do Baileys é persistida. |
 | `DATA_DIR` | Não | `data` | Diretório onde `state.json` e `audit.jsonl` são armazenados. |

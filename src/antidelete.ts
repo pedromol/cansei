@@ -1,0 +1,659 @@
+import type { Logger } from 'pino';
+import { type AppConfig, isJidMonitored, normalizeIndividualJid } from './config.js';
+
+export type MediaSkipReason = 'too_large' | 'download_failed';
+
+export type CapturedContent =
+  | {
+      kind: 'text';
+      text: string;
+    }
+  | {
+      kind: 'image';
+      buffer?: Buffer;
+      mimetype?: string;
+      caption?: string;
+      viewOnce?: boolean;
+      skippedReason?: MediaSkipReason;
+    }
+  | {
+      kind: 'video';
+      buffer?: Buffer;
+      mimetype?: string;
+      caption?: string;
+      gifPlayback?: boolean;
+      ptv?: boolean;
+      viewOnce?: boolean;
+      skippedReason?: MediaSkipReason;
+    }
+  | {
+      kind: 'audio';
+      buffer?: Buffer;
+      mimetype?: string;
+      ptt?: boolean;
+      seconds?: number;
+      viewOnce?: boolean;
+      skippedReason?: MediaSkipReason;
+    }
+  | {
+      kind: 'sticker';
+      buffer?: Buffer;
+      mimetype?: string;
+      isAnimated?: boolean;
+      skippedReason?: MediaSkipReason;
+    }
+  | {
+      kind: 'document';
+      buffer?: Buffer;
+      mimetype?: string;
+      fileName?: string;
+      caption?: string;
+      skippedReason?: MediaSkipReason;
+    }
+  | {
+      kind: 'location';
+      latitude: number;
+      longitude: number;
+      name?: string;
+      address?: string;
+      caption?: string;
+      live?: boolean;
+    }
+  | {
+      kind: 'contact';
+      contacts: Array<{ displayName?: string; vcard: string }>;
+    }
+  | {
+      kind: 'poll';
+      name: string;
+      options: string[];
+    }
+  | {
+      kind: 'unknown';
+      contentType: string;
+    };
+
+export interface AntiDeleteActions {
+  sendText(jid: string, text: string): Promise<void>;
+  sendImage(
+    jid: string,
+    payload: { buffer: Buffer; caption?: string; mimetype?: string },
+  ): Promise<void>;
+  sendVideo(
+    jid: string,
+    payload: {
+      buffer: Buffer;
+      caption?: string;
+      mimetype?: string;
+      gifPlayback?: boolean;
+      ptv?: boolean;
+    },
+  ): Promise<void>;
+  sendAudio(
+    jid: string,
+    payload: { buffer: Buffer; mimetype?: string; ptt?: boolean; seconds?: number },
+  ): Promise<void>;
+  sendSticker(jid: string, payload: { buffer: Buffer; isAnimated?: boolean }): Promise<void>;
+  sendDocument(
+    jid: string,
+    payload: { buffer: Buffer; mimetype: string; fileName?: string; caption?: string },
+  ): Promise<void>;
+  sendLocation(
+    jid: string,
+    payload: { latitude: number; longitude: number; name?: string; address?: string },
+  ): Promise<void>;
+  sendContacts(
+    jid: string,
+    payload: { displayName?: string; contacts: Array<{ displayName?: string; vcard: string }> },
+  ): Promise<void>;
+}
+
+export type AntiDeleteConfig = Pick<
+  AppConfig,
+  | 'allowedJids'
+  | 'excludedJids'
+  | 'allowAll'
+  | 'antiDeleteEnabled'
+  | 'antiDeleteTtlMs'
+  | 'antiDeleteMaxCacheBytes'
+  | 'antiDeleteMaxMediaBytes'
+  | 'antiDeleteMaxMessages'
+>;
+
+export interface AntiDeleteGuardOptions {
+  config: AntiDeleteConfig;
+  actions: AntiDeleteActions;
+  logger: Logger;
+  resolveJid?: (jid: string) => string | undefined;
+  now?: () => number;
+}
+
+interface CacheEntry {
+  jid: string;
+  messageId: string;
+  content: CapturedContent;
+  receivedAt: number;
+  byteSize: number;
+}
+
+const ENTRY_OVERHEAD_BYTES = 256;
+
+function maskJid(jid: string): string {
+  const local = jid.split('@')[0] ?? '';
+  const domain = jid.includes('@') ? jid.slice(jid.indexOf('@')) : '@s.whatsapp.net';
+  return `${local.slice(0, 4)}***${domain}`;
+}
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function makeCacheKey(jid: string, messageId: string): string {
+  return `${jid}::${messageId}`;
+}
+
+function estimateContentBytes(content: CapturedContent): number {
+  let total = ENTRY_OVERHEAD_BYTES;
+
+  switch (content.kind) {
+    case 'text':
+      total += Buffer.byteLength(content.text, 'utf8');
+      break;
+    case 'image':
+      total += content.buffer?.byteLength ?? 0;
+      total += content.caption ? Buffer.byteLength(content.caption, 'utf8') : 0;
+      break;
+    case 'video':
+      total += content.buffer?.byteLength ?? 0;
+      total += content.caption ? Buffer.byteLength(content.caption, 'utf8') : 0;
+      break;
+    case 'audio':
+      total += content.buffer?.byteLength ?? 0;
+      break;
+    case 'sticker':
+      total += content.buffer?.byteLength ?? 0;
+      break;
+    case 'document':
+      total += content.buffer?.byteLength ?? 0;
+      total += content.caption ? Buffer.byteLength(content.caption, 'utf8') : 0;
+      total += content.fileName ? Buffer.byteLength(content.fileName, 'utf8') : 0;
+      break;
+    case 'location':
+      total += content.name ? Buffer.byteLength(content.name, 'utf8') : 0;
+      total += content.address ? Buffer.byteLength(content.address, 'utf8') : 0;
+      total += content.caption ? Buffer.byteLength(content.caption, 'utf8') : 0;
+      break;
+    case 'contact':
+      for (const c of content.contacts) {
+        total += Buffer.byteLength(c.vcard, 'utf8');
+        total += c.displayName ? Buffer.byteLength(c.displayName, 'utf8') : 0;
+      }
+      break;
+    case 'poll':
+      total += Buffer.byteLength(content.name, 'utf8');
+      for (const opt of content.options) {
+        total += Buffer.byteLength(opt, 'utf8');
+      }
+      break;
+    case 'unknown':
+      total += Buffer.byteLength(content.contentType, 'utf8');
+      break;
+  }
+
+  return total;
+}
+
+function enforceMediaLimit(content: CapturedContent, maxMediaBytes: number): CapturedContent {
+  switch (content.kind) {
+    case 'image':
+    case 'video':
+    case 'audio':
+    case 'sticker':
+    case 'document':
+      if (content.buffer && content.buffer.byteLength > maxMediaBytes) {
+        const { buffer: _dropped, ...rest } = content;
+        return {
+          ...rest,
+          skippedReason: 'too_large',
+        };
+      }
+      return content;
+    default:
+      return content;
+  }
+}
+
+function formatSkipReason(reason: MediaSkipReason | undefined): string {
+  if (reason === 'too_large') {
+    return 'arquivo excedeu o limite de memoria';
+  }
+  return 'nao foi possivel baixar a midia';
+}
+
+function formatCaption(header: string, caption?: string): string {
+  const trimmed = caption?.trim();
+  return trimmed ? `${header}\n\n${trimmed}` : header;
+}
+
+/**
+ * Cache em memoria para mensagens individuais (1-a-1) que responde no proprio
+ * chat quando o remetente apaga uma mensagem ("Apagar para todos").
+ */
+export class AntiDeleteGuard {
+  private readonly now: () => number;
+  private readonly entries = new Map<string, CacheEntry>();
+  private readonly pendingCaptures = new Map<string, Promise<void>>();
+  private totalBytes = 0;
+
+  constructor(private readonly options: AntiDeleteGuardOptions) {
+    this.now = options.now ?? Date.now;
+  }
+
+  /**
+   * Valida se o JID e individual e monitorado para anti-delete.
+   * Retorna o JID normalizado ou null se deve ser ignorado.
+   */
+  shouldMonitor(rawJid: string): string | null {
+    if (!this.options.config.antiDeleteEnabled) {
+      return null;
+    }
+
+    const jid = normalizeIndividualJid(rawJid);
+    if (!jid) {
+      return null;
+    }
+
+    if (!isJidMonitored(jid, this.options.config, this.options.resolveJid)) {
+      return null;
+    }
+
+    return jid;
+  }
+
+  /**
+   * Armazena o conteudo de uma mensagem em memoria, respeitando TTL e limites.
+   */
+  capture(
+    rawJid: string,
+    messageId: string,
+    rawContent: CapturedContent,
+    receivedAt = this.now(),
+  ): boolean {
+    const jid = this.shouldMonitor(rawJid);
+    if (!jid || !messageId) {
+      return false;
+    }
+
+    this.prune(receivedAt);
+
+    const content = enforceMediaLimit(rawContent, this.options.config.antiDeleteMaxMediaBytes);
+    const byteSize = estimateContentBytes(content);
+    const key = makeCacheKey(jid, messageId);
+
+    const previous = this.entries.get(key);
+    if (previous) {
+      this.totalBytes -= previous.byteSize;
+      this.entries.delete(key);
+    }
+
+    this.entries.set(key, {
+      jid,
+      messageId,
+      content,
+      receivedAt,
+      byteSize,
+    });
+    this.totalBytes += byteSize;
+
+    this.evictIfNeeded();
+
+    this.options.logger.debug(
+      {
+        jid: maskJid(jid),
+        messageId,
+        kind: content.kind,
+        byteSize,
+        cacheCount: this.entries.size,
+        cacheBytes: this.totalBytes,
+      },
+      'Mensagem armazenada no cache anti-delete.',
+    );
+
+    return true;
+  }
+
+  /**
+   * Registra uma captura assincrona (ex.: download de midia) para que um revoke
+   * imediato aguarde a conclusao antes de consultar o cache.
+   */
+  captureAsync(
+    rawJid: string,
+    messageId: string,
+    loader: () => Promise<CapturedContent | null>,
+    receivedAt = this.now(),
+  ): Promise<boolean> {
+    const jid = this.shouldMonitor(rawJid);
+    if (!jid || !messageId) {
+      return Promise.resolve(false);
+    }
+
+    const key = makeCacheKey(jid, messageId);
+    let captured = false;
+
+    let task: Promise<void> | undefined;
+    task = (async () => {
+      try {
+        const content = await loader();
+        if (content) {
+          captured = this.capture(jid, messageId, content, receivedAt);
+        }
+      } catch (error) {
+        this.options.logger.warn(
+          { jid: maskJid(jid), messageId, err: describeError(error) },
+          'Falha ao capturar mensagem para o cache anti-delete.',
+        );
+      } finally {
+        if (this.pendingCaptures.get(key) === task) {
+          this.pendingCaptures.delete(key);
+        }
+      }
+    })();
+
+    this.pendingCaptures.set(key, task);
+    return task.then(() => captured);
+  }
+
+  /**
+   * Trata um evento de revogacao ("Apagar para todos") e responde no proprio
+   * chat com o conteudo original recuperado da memoria.
+   */
+  async handleRevoke(
+    rawJid: string,
+    revokedMessageId: string,
+    nowMs = this.now(),
+  ): Promise<boolean> {
+    const jid = this.shouldMonitor(rawJid);
+    if (!jid || !revokedMessageId) {
+      return false;
+    }
+
+    const candidateJids = this.candidateJidsFor(jid);
+
+    // Se a mensagem ainda esta sendo baixada, aguarda antes de consultar o cache.
+    for (const candidate of candidateJids) {
+      const pending = this.pendingCaptures.get(makeCacheKey(candidate, revokedMessageId));
+      if (pending) {
+        await pending;
+      }
+    }
+
+    this.prune(nowMs);
+
+    let matchedKey: string | null = null;
+    let entry: CacheEntry | undefined;
+    for (const candidate of candidateJids) {
+      const key = makeCacheKey(candidate, revokedMessageId);
+      const found = this.entries.get(key);
+      if (found) {
+        matchedKey = key;
+        entry = found;
+        break;
+      }
+    }
+
+    if (!entry || !matchedKey) {
+      this.options.logger.debug(
+        { jid: maskJid(jid), messageId: revokedMessageId },
+        'Revogacao recebida, mas a mensagem original nao esta no cache em memoria.',
+      );
+      return false;
+    }
+
+    this.entries.delete(matchedKey);
+    this.totalBytes = Math.max(0, this.totalBytes - entry.byteSize);
+
+    try {
+      await this.replayDeletedContent(jid, entry.content);
+      this.options.logger.info(
+        { jid: maskJid(jid), messageId: revokedMessageId, kind: entry.content.kind },
+        'Mensagem apagada reenviada no chat.',
+      );
+      return true;
+    } catch (error) {
+      this.options.logger.error(
+        {
+          jid: maskJid(jid),
+          messageId: revokedMessageId,
+          kind: entry.content.kind,
+          err: describeError(error),
+        },
+        'Falha ao reenviar mensagem apagada no chat.',
+      );
+      return false;
+    }
+  }
+
+  /**
+   * Remove entradas expiradas pelo TTL.
+   */
+  prune(nowMs = this.now()): number {
+    const ttlMs = this.options.config.antiDeleteTtlMs;
+    let removed = 0;
+
+    for (const [key, entry] of this.entries) {
+      if (nowMs - entry.receivedAt > ttlMs) {
+        this.entries.delete(key);
+        this.totalBytes = Math.max(0, this.totalBytes - entry.byteSize);
+        removed += 1;
+      }
+    }
+
+    return removed;
+  }
+
+  clear(): void {
+    this.entries.clear();
+    this.pendingCaptures.clear();
+    this.totalBytes = 0;
+  }
+
+  stats(): { count: number; bytes: number } {
+    return { count: this.entries.size, bytes: this.totalBytes };
+  }
+
+  private candidateJidsFor(jid: string): string[] {
+    const candidates = [jid];
+    const alternate = this.options.resolveJid?.(jid);
+    if (alternate && alternate !== jid) {
+      const normalizedAlt = normalizeIndividualJid(alternate);
+      if (normalizedAlt && normalizedAlt !== jid) {
+        candidates.push(normalizedAlt);
+      }
+    }
+    return candidates;
+  }
+
+  private evictIfNeeded(): void {
+    const maxMessages = this.options.config.antiDeleteMaxMessages;
+    const maxBytes = this.options.config.antiDeleteMaxCacheBytes;
+
+    while (
+      this.entries.size > maxMessages ||
+      (this.totalBytes > maxBytes && this.entries.size > 1)
+    ) {
+      const oldestKey = this.entries.keys().next().value;
+      if (!oldestKey) {
+        break;
+      }
+      const oldest = this.entries.get(oldestKey);
+      this.entries.delete(oldestKey);
+      if (oldest) {
+        this.totalBytes = Math.max(0, this.totalBytes - oldest.byteSize);
+      }
+    }
+  }
+
+  private async replayDeletedContent(jid: string, content: CapturedContent): Promise<void> {
+    const { actions } = this.options;
+
+    switch (content.kind) {
+      case 'text': {
+        await actions.sendText(jid, `🗑️ *Mensagem apagada:*\n\n${content.text}`);
+        return;
+      }
+
+      case 'image': {
+        const label = content.viewOnce ? '🗑️ *Foto de visualizacao unica apagada:*' : '🗑️ *Imagem apagada:*';
+        if (content.buffer) {
+          await actions.sendImage(jid, {
+            buffer: content.buffer,
+            caption: formatCaption(label, content.caption),
+            ...(content.mimetype ? { mimetype: content.mimetype } : {}),
+          });
+        } else {
+          const reason = formatSkipReason(content.skippedReason);
+          await actions.sendText(
+            jid,
+            formatCaption(`${label} (${reason})`, content.caption),
+          );
+        }
+        return;
+      }
+
+      case 'video': {
+        const label = content.ptv
+          ? '🗑️ *Recado de video apagado:*'
+          : content.viewOnce
+            ? '🗑️ *Video de visualizacao unica apagado:*'
+            : '🗑️ *Video apagado:*';
+        if (content.buffer) {
+          await actions.sendVideo(jid, {
+            buffer: content.buffer,
+            caption: formatCaption(label, content.caption),
+            ...(content.mimetype ? { mimetype: content.mimetype } : {}),
+            ...(content.gifPlayback ? { gifPlayback: true } : {}),
+            ...(content.ptv ? { ptv: true } : {}),
+          });
+        } else {
+          const reason = formatSkipReason(content.skippedReason);
+          await actions.sendText(
+            jid,
+            formatCaption(`${label} (${reason})`, content.caption),
+          );
+        }
+        return;
+      }
+
+      case 'audio': {
+        const label = content.ptt
+          ? '🗑️ *Mensagem de voz apagada:*'
+          : '🗑️ *Audio apagado:*';
+        if (content.buffer) {
+          await actions.sendText(jid, label);
+          await actions.sendAudio(jid, {
+            buffer: content.buffer,
+            ...(content.mimetype ? { mimetype: content.mimetype } : {}),
+            ...(content.ptt !== undefined ? { ptt: content.ptt } : {}),
+            ...(content.seconds !== undefined ? { seconds: content.seconds } : {}),
+          });
+        } else {
+          const reason = formatSkipReason(content.skippedReason);
+          await actions.sendText(jid, `${label} (${reason})`);
+        }
+        return;
+      }
+
+      case 'sticker': {
+        if (content.buffer) {
+          await actions.sendText(jid, '🗑️ *Figurinha apagada:*');
+          await actions.sendSticker(jid, {
+            buffer: content.buffer,
+            ...(content.isAnimated !== undefined ? { isAnimated: content.isAnimated } : {}),
+          });
+        } else {
+          const reason = formatSkipReason(content.skippedReason);
+          await actions.sendText(jid, `🗑️ *Figurinha apagada* (${reason})`);
+        }
+        return;
+      }
+
+      case 'document': {
+        const title = content.fileName
+          ? `🗑️ *Documento apagado:* ${content.fileName}`
+          : '🗑️ *Documento apagado:*';
+        if (content.buffer) {
+          await actions.sendDocument(jid, {
+            buffer: content.buffer,
+            mimetype: content.mimetype ?? 'application/octet-stream',
+            ...(content.fileName ? { fileName: content.fileName } : {}),
+            caption: formatCaption(title, content.caption),
+          });
+        } else {
+          const reason = formatSkipReason(content.skippedReason);
+          await actions.sendText(
+            jid,
+            formatCaption(`${title} (${reason})`, content.caption),
+          );
+        }
+        return;
+      }
+
+      case 'location': {
+        const header = content.live
+          ? '🗑️ *Localizacao em tempo real apagada:*'
+          : '🗑️ *Localizacao apagada:*';
+        const lines = [header];
+        if (content.name) {
+          lines.push(content.name);
+        }
+        if (content.address) {
+          lines.push(content.address);
+        }
+        if (content.caption) {
+          lines.push(content.caption);
+        }
+        await actions.sendText(jid, lines.join('\n'));
+        await actions.sendLocation(jid, {
+          latitude: content.latitude,
+          longitude: content.longitude,
+          ...(content.name ? { name: content.name } : {}),
+          ...(content.address ? { address: content.address } : {}),
+        });
+        return;
+      }
+
+      case 'contact': {
+        const names = content.contacts
+          .map((c) => c.displayName?.trim())
+          .filter((name): name is string => Boolean(name));
+        const header =
+          names.length > 0
+            ? `🗑️ *Contato apagado:* ${names.join(', ')}`
+            : '🗑️ *Contato apagado:*';
+        await actions.sendText(jid, header);
+        await actions.sendContacts(jid, {
+          ...(names[0] ? { displayName: names[0] } : {}),
+          contacts: content.contacts,
+        });
+        return;
+      }
+
+      case 'poll': {
+        const lines = [`🗑️ *Enquete apagada:* ${content.name}`];
+        for (const option of content.options) {
+          lines.push(`• ${option}`);
+        }
+        await actions.sendText(jid, lines.join('\n'));
+        return;
+      }
+
+      case 'unknown': {
+        await actions.sendText(
+          jid,
+          `🗑️ *Mensagem apagada* (tipo nao suportado: ${content.contentType})`,
+        );
+        return;
+      }
+    }
+  }
+}

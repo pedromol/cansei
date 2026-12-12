@@ -12,6 +12,7 @@ import makeWASocket, {
   normalizeMessageContent,
   proto,
   useMultiFileAuthState,
+  WAMessageStubType,
   type Chat,
   type ConnectionState,
   type WAMessage,
@@ -738,6 +739,42 @@ function bindSocketEvents(sock: WASocket): void {
                 );
               });
           }
+        }
+      }
+    }
+  });
+
+  sock.ev.on('messages.update', (updates) => {
+    for (const { key, update } of updates) {
+      const rawJid = key?.remoteJid;
+      if (!rawJid || shouldIgnoreChatJid(rawJid)) {
+        continue;
+      }
+
+      const keyRecord = key as Record<string, unknown> | undefined;
+      const rawPn =
+        keyRecord?.senderPn ??
+        keyRecord?.participantPn ??
+        keyRecord?.remoteJidAlt;
+      if (typeof rawPn === 'string' && rawPn.length > 0) {
+        const fullPn = rawPn.includes('@') ? rawPn : `${rawPn}@s.whatsapp.net`;
+        lidToPn.set(rawJid, fullPn);
+        pnToLid.set(fullPn, rawJid);
+      }
+
+      if (update?.messageStubType === WAMessageStubType.REVOKE) {
+        const revokedId = key?.id;
+        if (revokedId && !key?.fromMe && !update?.key?.fromMe) {
+          logger.debug(
+            { jid: rawJid, messageId: revokedId },
+            'Evento de revogacao recebido via messages.update.',
+          );
+          void antiDelete.handleRevoke(rawJid, revokedId).catch((error: unknown) => {
+            logger.error(
+              { err: describeError(error), jid: rawJid, messageId: revokedId },
+              'Falha ao processar mensagem apagada via messages.update.',
+            );
+          });
         }
       }
     }

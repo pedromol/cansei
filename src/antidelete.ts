@@ -121,21 +121,29 @@ export type AntiDeleteConfig = Pick<
   | 'antiDeleteMaxMessages'
 >;
 
-export interface AntiDeleteGuardOptions {
-  config: AntiDeleteConfig;
-  actions: AntiDeleteActions;
-  messages?: Pick<MessageGenerator, 'generateDeletedHeader'>;
-  logger: Logger;
-  resolveJid?: (jid: string) => string | undefined;
-  now?: () => number;
-}
-
-interface CacheEntry {
+export interface AntiDeleteCacheEntry {
   jid: string;
   messageId: string;
   content: CapturedContent;
   receivedAt: number;
   byteSize: number;
+}
+
+export interface AntiDeleteStore {
+  set(key: string, entry: AntiDeleteCacheEntry, ttlMs: number): Promise<boolean>;
+  get(key: string): Promise<AntiDeleteCacheEntry | null>;
+  delete(key: string): Promise<void>;
+  close?(): Promise<void>;
+}
+
+export interface AntiDeleteGuardOptions {
+  config: AntiDeleteConfig;
+  actions: AntiDeleteActions;
+  messages?: Pick<MessageGenerator, 'generateDeletedHeader'>;
+  store?: AntiDeleteStore;
+  logger: Logger;
+  resolveJid?: (jid: string) => string | undefined;
+  now?: () => number;
 }
 
 const ENTRY_OVERHEAD_BYTES = 256;
@@ -243,7 +251,7 @@ function formatCaption(header: string, caption?: string): string {
  */
 export class AntiDeleteGuard {
   private readonly now: () => number;
-  private readonly entries = new Map<string, CacheEntry>();
+  private readonly entries = new Map<string, AntiDeleteCacheEntry>();
   private readonly pendingCaptures = new Map<string, Promise<void>>();
   private totalBytes = 0;
 
@@ -296,47 +304,16 @@ export class AntiDeleteGuard {
       return false;
     }
 
-    this.prune(receivedAt);
-
-    const content = enforceMediaLimit(rawContent, this.options.config.antiDeleteMaxMediaBytes);
-    const byteSize = estimateContentBytes(content);
-    const key = makeCacheKey(jid, messageId);
-
-    const previous = this.entries.get(key);
-    if (previous) {
-      this.totalBytes -= previous.byteSize;
-      this.entries.delete(key);
-    }
-
-    this.entries.set(key, {
-      jid,
-      messageId,
-      content,
-      receivedAt,
-      byteSize,
-    });
-    this.totalBytes += byteSize;
-
-    this.evictIfNeeded();
-
-    this.options.logger.debug(
-      {
-        jid: maskJid(jid),
-        messageId,
-        kind: content.kind,
-        byteSize,
-        cacheCount: this.entries.size,
-        cacheBytes: this.totalBytes,
-      },
-      'Mensagem armazenada no cache anti-delete.',
-    );
-
+    const entry = this.buildEntry(jid, messageId, rawContent, receivedAt);
+    this.storeInMemory(entry, receivedAt);
     return true;
   }
 
   /**
    * Registra uma captura assincrona (ex.: download de midia) para que um revoke
    * imediato aguarde a conclusao antes de consultar o cache.
+   * Usa o storage principal (Redis/Godis) quando disponivel e faz fallback
+   * automatico para RAM se estiver offline.
    */
   captureAsync(
     rawJid: string,
@@ -357,7 +334,7 @@ export class AntiDeleteGuard {
       try {
         const content = await loader();
         if (content) {
-          captured = this.capture(jid, messageId, content, receivedAt);
+          captured = await this.storeEntry(jid, messageId, content, receivedAt);
         }
       } catch (error) {
         this.options.logger.warn(
@@ -373,6 +350,93 @@ export class AntiDeleteGuard {
 
     this.pendingCaptures.set(key, task);
     return task.then(() => captured);
+  }
+
+  private buildEntry(
+    jid: string,
+    messageId: string,
+    rawContent: CapturedContent,
+    receivedAt: number,
+  ): AntiDeleteCacheEntry {
+    const content = enforceMediaLimit(rawContent, this.options.config.antiDeleteMaxMediaBytes);
+    const byteSize = estimateContentBytes(content);
+    return {
+      jid,
+      messageId,
+      content,
+      receivedAt,
+      byteSize,
+    };
+  }
+
+  private storeInMemory(entry: AntiDeleteCacheEntry, receivedAt: number): void {
+    this.prune(receivedAt);
+
+    const key = makeCacheKey(entry.jid, entry.messageId);
+    const previous = this.entries.get(key);
+    if (previous) {
+      this.totalBytes -= previous.byteSize;
+      this.entries.delete(key);
+    }
+
+    this.entries.set(key, entry);
+    this.totalBytes += entry.byteSize;
+    this.evictIfNeeded();
+
+    this.options.logger.debug(
+      {
+        jid: maskJid(entry.jid),
+        messageId: entry.messageId,
+        kind: entry.content.kind,
+        byteSize: entry.byteSize,
+        storage: 'memory',
+        cacheCount: this.entries.size,
+        cacheBytes: this.totalBytes,
+      },
+      'Mensagem armazenada no cache anti-delete.',
+    );
+  }
+
+  private async storeEntry(
+    jid: string,
+    messageId: string,
+    rawContent: CapturedContent,
+    receivedAt: number,
+  ): Promise<boolean> {
+    const entry = this.buildEntry(jid, messageId, rawContent, receivedAt);
+    const key = makeCacheKey(jid, messageId);
+
+    if (this.options.store) {
+      let stored = false;
+      try {
+        stored = await this.options.store.set(key, entry, this.options.config.antiDeleteTtlMs);
+      } catch {
+        stored = false;
+      }
+
+      if (stored) {
+        const previous = this.entries.get(key);
+        if (previous) {
+          this.entries.delete(key);
+          this.totalBytes = Math.max(0, this.totalBytes - previous.byteSize);
+        }
+
+        this.options.logger.debug(
+          {
+            jid: maskJid(jid),
+            messageId,
+            kind: entry.content.kind,
+            byteSize: entry.byteSize,
+            storage: 'redis',
+          },
+          'Mensagem armazenada no cache anti-delete.',
+        );
+        return true;
+      }
+    }
+
+    this.storeInMemory(entry, receivedAt);
+    return true;
   }
 
   /**
@@ -402,27 +466,60 @@ export class AntiDeleteGuard {
     this.prune(nowMs);
 
     let matchedKey: string | null = null;
-    let entry: CacheEntry | undefined;
-    for (const candidate of candidateJids) {
-      const key = makeCacheKey(candidate, revokedMessageId);
-      const found = this.entries.get(key);
-      if (found) {
-        matchedKey = key;
-        entry = found;
-        break;
+    let entry: AntiDeleteCacheEntry | undefined;
+    let foundInPrimary = false;
+
+    if (this.options.store) {
+      for (const candidate of candidateJids) {
+        const key = makeCacheKey(candidate, revokedMessageId);
+        let found: AntiDeleteCacheEntry | null = null;
+        try {
+          found = await this.options.store.get(key);
+        } catch {
+          found = null;
+        }
+        if (found) {
+          if (nowMs - found.receivedAt > this.options.config.antiDeleteTtlMs) {
+            await this.options.store.delete(key).catch(() => undefined);
+            continue;
+          }
+          matchedKey = key;
+          entry = found;
+          foundInPrimary = true;
+          break;
+        }
+      }
+    }
+
+    if (!entry) {
+      for (const candidate of candidateJids) {
+        const key = makeCacheKey(candidate, revokedMessageId);
+        const found = this.entries.get(key);
+        if (found) {
+          matchedKey = key;
+          entry = found;
+          break;
+        }
       }
     }
 
     if (!entry || !matchedKey) {
       this.options.logger.debug(
         { jid: maskJid(jid), messageId: revokedMessageId },
-        'Revogacao recebida, mas a mensagem original nao esta no cache em memoria.',
+        'Revogacao recebida, mas a mensagem original nao esta no cache.',
       );
       return false;
     }
 
-    this.entries.delete(matchedKey);
-    this.totalBytes = Math.max(0, this.totalBytes - entry.byteSize);
+    if (foundInPrimary && this.options.store) {
+      await this.options.store.delete(matchedKey).catch(() => undefined);
+    }
+
+    const memEntry = this.entries.get(matchedKey);
+    if (memEntry) {
+      this.entries.delete(matchedKey);
+      this.totalBytes = Math.max(0, this.totalBytes - memEntry.byteSize);
+    }
 
     try {
       await this.replayDeletedContent(jid, entry.content);

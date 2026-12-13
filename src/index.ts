@@ -29,6 +29,7 @@ import { ConfigError, ensureRuntimeDirs, loadConfig, type AppConfig } from './co
 import { EphemeralGuard, type GuardActions } from './guard.js';
 import { MessageGenerator } from './llm.js';
 import { TelegramNotifier } from './notifier.js';
+import { RedisAntiDeleteStore } from './redis.js';
 import { AuditLogger, StateStore } from './state.js';
 
 function loadStartupConfig(): AppConfig {
@@ -282,10 +283,20 @@ const antiDeleteActions: AntiDeleteActions = {
   },
 };
 
+const redisStore = config.redisUrl
+  ? new RedisAntiDeleteStore({
+      url: config.redisUrl,
+      keyPrefix: config.redisKeyPrefix,
+      timeoutMs: config.redisTimeoutMs,
+      logger,
+    })
+  : undefined;
+
 const antiDelete = new AntiDeleteGuard({
   config,
   actions: antiDeleteActions,
   messages,
+  ...(redisStore ? { store: redisStore } : {}),
   logger,
   resolveJid: (jid) => lidToPn.get(jid) ?? pnToLid.get(jid),
 });
@@ -1013,6 +1024,14 @@ async function shutdown(exitCode: number): Promise<void> {
 
     antiDelete.clear();
 
+    if (redisStore) {
+      try {
+        await redisStore.close();
+      } catch (error) {
+        logger.error({ err: describeError(error) }, 'Falha ao encerrar conexao Redis/Godis.');
+      }
+    }
+
     try {
       await state.save();
     } catch (error) {
@@ -1040,6 +1059,8 @@ async function shutdown(exitCode: number): Promise<void> {
 async function main(): Promise<void> {
   await state.load();
 
+  const redisOnline = redisStore ? await redisStore.ping() : false;
+
   logger.info(
     {
       allowAll: config.allowAll,
@@ -1061,6 +1082,8 @@ async function main(): Promise<void> {
       antiDeleteMaxCacheMb: config.antiDeleteMaxCacheBytes / (1024 * 1024),
       antiDeleteMaxMediaMb: config.antiDeleteMaxMediaBytes / (1024 * 1024),
       antiDeleteMaxMessages: config.antiDeleteMaxMessages,
+      antiDeleteStorage: redisStore ? (redisOnline ? 'redis' : 'memory-fallback') : 'memory',
+      redisConfigured: Boolean(redisStore),
     },
     'Configuracao carregada.',
   );

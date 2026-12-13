@@ -30,6 +30,8 @@ const DEFAULT_ANTI_DELETE_TTL_HOURS = 48;
 const DEFAULT_ANTI_DELETE_MAX_CACHE_MB = 64;
 const DEFAULT_ANTI_DELETE_MAX_MEDIA_MB = 15;
 const DEFAULT_ANTI_DELETE_MAX_MESSAGES = 2_000;
+const DEFAULT_REDIS_KEY_PREFIX = 'cansei:antidelete:';
+const DEFAULT_REDIS_TIMEOUT_MS = 2_000;
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -63,6 +65,9 @@ export interface AppConfig {
   antiDeleteMaxCacheBytes: number;
   antiDeleteMaxMediaBytes: number;
   antiDeleteMaxMessages: number;
+  redisUrl?: string;
+  redisKeyPrefix: string;
+  redisTimeoutMs: number;
   logLevel: string;
   authDir: string;
   dataDir: string;
@@ -274,6 +279,30 @@ function readUrl(env: NodeJS.ProcessEnv, key: string, fallback: string): string 
   return parsed.toString().replace(/\/+$/, '');
 }
 
+function readRedisUrl(env: NodeJS.ProcessEnv, key: string): string | undefined {
+  const raw = readString(env, key);
+  if (raw === undefined) {
+    return undefined;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new ConfigError(`${key} deve ser uma URL valida. Valor recebido: "${raw}".`);
+  }
+
+  if (parsed.protocol !== 'redis:' && parsed.protocol !== 'rediss:') {
+    throw new ConfigError(`${key} deve usar redis:// ou rediss://. Valor recebido: "${raw}".`);
+  }
+
+  if (!parsed.hostname) {
+    throw new ConfigError(`${key} deve informar o host do Redis/Godis.`);
+  }
+
+  return raw;
+}
+
 function readNumber(
   env: NodeJS.ProcessEnv,
   key: string,
@@ -436,6 +465,13 @@ export function buildConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     { min: 10, max: 50_000 },
   );
 
+  const redisUrl = readRedisUrl(env, 'REDIS_URL');
+  const redisKeyPrefix = readString(env, 'REDIS_KEY_PREFIX') ?? DEFAULT_REDIS_KEY_PREFIX;
+  const redisTimeoutMs = readInteger(env, 'REDIS_TIMEOUT_MS', DEFAULT_REDIS_TIMEOUT_MS, {
+    min: 100,
+    max: 30_000,
+  });
+
   if (antiDeleteMaxMediaMb > antiDeleteMaxCacheMb) {
     throw new ConfigError(
       `ANTI_DELETE_MAX_MEDIA_MB (${antiDeleteMaxMediaMb}) nao pode ser maior que ANTI_DELETE_MAX_CACHE_MB (${antiDeleteMaxCacheMb}).`,
@@ -467,6 +503,9 @@ export function buildConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     antiDeleteMaxCacheBytes: antiDeleteMaxCacheMb * 1024 * 1024,
     antiDeleteMaxMediaBytes: antiDeleteMaxMediaMb * 1024 * 1024,
     antiDeleteMaxMessages,
+    ...(redisUrl ? { redisUrl } : {}),
+    redisKeyPrefix,
+    redisTimeoutMs,
     logLevel,
     authDir,
     dataDir,

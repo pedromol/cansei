@@ -106,6 +106,9 @@ ANTI_DELETE_TTL_HOURS=48
 ANTI_DELETE_MAX_CACHE_MB=64
 ANTI_DELETE_MAX_MEDIA_MB=15
 ANTI_DELETE_MAX_MESSAGES=2000
+REDIS_URL=redis://godis.godis.svc:6379
+REDIS_KEY_PREFIX=cansei:antidelete:
+REDIS_TIMEOUT_MS=2000
 LOG_LEVEL=info
 ```
 
@@ -132,7 +135,10 @@ LOG_LEVEL=info
 | `ANTI_DELETE_TTL_HOURS` | Não | `48` | Tempo (em horas) que cada mensagem permanece no cache em memória. |
 | `ANTI_DELETE_MAX_CACHE_MB` | Não | `64` | Limite máximo total (em MB) do cache anti-delete em memória. |
 | `ANTI_DELETE_MAX_MEDIA_MB` | Não | `15` | Tamanho máximo (em MB) por arquivo de mídia baixado para o cache. |
-| `ANTI_DELETE_MAX_MESSAGES` | Não | `2000` | Quantidade máxima de mensagens mantidas simultaneamente no cache. |
+| `ANTI_DELETE_MAX_MESSAGES` | Não | `2000` | Quantidade máxima de mensagens mantidas simultaneamente no cache em RAM. |
+| `REDIS_URL` | Não | - | URL Redis/Godis (`redis://` ou `rediss://`) usada como storage principal do cache anti-delete; se omitida ou offline, faz fallback automático para RAM. |
+| `REDIS_KEY_PREFIX` | Não | `cansei:antidelete:` | Prefixo das chaves gravadas no Redis/Godis. |
+| `REDIS_TIMEOUT_MS` | Não | `2000` | Timeout (em ms) de conexão/comando no Redis/Godis antes de degradar para RAM. |
 | `LOG_LEVEL` | Não | `info` | Nível de log: `fatal`, `error`, `warn`, `info`, `debug`, `trace` ou `silent`. |
 | `AUTH_DIR` | Não | `auth` | Diretório onde a sessão do Baileys é persistida. |
 | `DATA_DIR` | Não | `data` | Diretório onde `state.json` e `audit.jsonl` são armazenados. |

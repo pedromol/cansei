@@ -309,3 +309,73 @@ void test('usa titulo gerado pelo LLM quando MessageGenerator e fornecido', asyn
     '🗑️ *Aviso da IA: já registrei esta mensagem:*\n\nsegredo',
   );
 });
+
+void test('usa storage principal (Godis/Redis) e faz fallback para RAM quando offline', async () => {
+  const { actions, calls } = createFakeActions();
+  const backing = new Map<string, import('../src/antidelete.js').AntiDeleteCacheEntry>();
+  let storeOnline = true;
+
+  const store: import('../src/antidelete.js').AntiDeleteStore = {
+    async set(key, entry) {
+      if (!storeOnline) {
+        return false;
+      }
+      backing.set(key, entry);
+      return true;
+    },
+    async get(key) {
+      if (!storeOnline) {
+        return null;
+      }
+      return backing.get(key) ?? null;
+    },
+    async delete(key) {
+      if (storeOnline) {
+        backing.delete(key);
+      }
+    },
+  };
+
+  const guard = new AntiDeleteGuard({
+    config: createConfig(),
+    actions,
+    store,
+    logger: silentLogger,
+  });
+
+  const jid = '5521999999999@s.whatsapp.net';
+
+  // 1) Com Godis online: grava apenas no storage principal (RAM fica vazia)
+  assert.equal(
+    await guard.captureAsync(jid, 'R1', async () => ({ kind: 'text', text: 'no godis' })),
+    true,
+  );
+  assert.equal(guard.stats().count, 0);
+  assert.equal(backing.size, 1);
+
+  assert.equal(await guard.handleRevoke(jid, 'R1'), true);
+  assert.equal(backing.size, 0);
+  assert.equal(calls[0]?.payload, '🗑️ *Mensagem apagada:*\n\nno godis');
+
+  // 2) Com Godis offline: grava em RAM e consegue recuperar mesmo offline
+  storeOnline = false;
+  assert.equal(
+    await guard.captureAsync(jid, 'R2', async () => ({ kind: 'text', text: 'na ram' })),
+    true,
+  );
+  assert.equal(guard.stats().count, 1);
+  assert.equal(backing.size, 0);
+
+  assert.equal(await guard.handleRevoke(jid, 'R2'), true);
+  assert.equal(guard.stats().count, 0);
+  assert.equal(calls[1]?.payload, '🗑️ *Mensagem apagada:*\n\nna ram');
+
+  // 3) Capturada em RAM enquanto offline, mas Godis volta antes do revoke: ainda encontra na RAM
+  assert.equal(
+    await guard.captureAsync(jid, 'R3', async () => ({ kind: 'text', text: 'ram antes de voltar' })),
+    true,
+  );
+  storeOnline = true;
+  assert.equal(await guard.handleRevoke(jid, 'R3'), true);
+  assert.equal(calls[2]?.payload, '🗑️ *Mensagem apagada:*\n\nram antes de voltar');
+});

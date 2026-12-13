@@ -46,7 +46,7 @@ data:
   # ID do chat para notificacoes de auditoria no Telegram (opcional).
   TELEGRAM_CHAT_ID: ""
 
-  # Anti-delete em memoria para conversas 1-a-1 (filtro independente de ALLOWED_JIDS).
+  # Anti-delete para conversas 1-a-1 (usa Redis/Godis como storage principal, fallback em RAM).
   ANTI_DELETE_ENABLED: "true"
   ANTI_DELETE_ALLOWED_JIDS: "*"
   ANTI_DELETE_EXCLUDED_JIDS: ""
@@ -54,6 +54,9 @@ data:
   ANTI_DELETE_MAX_CACHE_MB: "64"
   ANTI_DELETE_MAX_MEDIA_MB: "15"
   ANTI_DELETE_MAX_MESSAGES: "2000"
+  REDIS_URL: "redis://godis.godis.svc:6379"
+  REDIS_KEY_PREFIX: "cansei:antidelete:"
+  REDIS_TIMEOUT_MS: "2000"
 
   # Caminhos dentro do volume persistente.
   AUTH_DIR: "/var/lib/cansei/auth"

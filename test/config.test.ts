@@ -296,3 +296,27 @@ void test('buildConfig aplica defaults e valida parametros do anti-delete', () =
     /ANTI_DELETE_MAX_MEDIA_MB .* nao pode ser maior que ANTI_DELETE_MAX_CACHE_MB/,
   );
 });
+
+void test('buildConfig valida REDIS_URL, REDIS_KEY_PREFIX e REDIS_TIMEOUT_MS', () => {
+  const defaults = buildConfig(env({ ALLOWED_JIDS: '*' }));
+  assert.equal(defaults.redisUrl, undefined);
+  assert.equal(defaults.redisKeyPrefix, 'cansei:antidelete:');
+  assert.equal(defaults.redisTimeoutMs, 2_000);
+
+  const custom = buildConfig(
+    env({
+      ALLOWED_JIDS: '*',
+      REDIS_URL: 'redis://godis.godis.svc:6379',
+      REDIS_KEY_PREFIX: 'custom:',
+      REDIS_TIMEOUT_MS: '1500',
+    }),
+  );
+  assert.equal(custom.redisUrl, 'redis://godis.godis.svc:6379');
+  assert.equal(custom.redisKeyPrefix, 'custom:');
+  assert.equal(custom.redisTimeoutMs, 1_500);
+
+  assert.throws(
+    () => buildConfig(env({ ALLOWED_JIDS: '*', REDIS_URL: 'http://godis:6379' })),
+    /REDIS_URL deve usar redis:\/\/ ou rediss:\/\//,
+  );
+});

@@ -141,16 +141,20 @@ const pnToLid = new Map<string, string>();
 const actions: GuardActions = {
   async setEphemeral(jid, seconds) {
     const sock = await waitForSocket();
-    const isLid = jid.endsWith('@lid');
-    const pn = isLid ? lidToPn.get(jid) : jid;
+    const alternateJid = jid.endsWith('@lid') ? lidToPn.get(jid) : pnToLid.get(jid);
 
-    // Dispara a configuracao de mensagens efemeras para o JID do evento
-    await sock.sendMessage(jid, { disappearingMessagesInChat: seconds });
-
-    // Se houver numero de telefone mapeado para o LID, envia tambem para o PN JID
-    if (pn && pn !== jid) {
-      await sock.sendMessage(pn, { disappearingMessagesInChat: seconds });
-      logger.info({ jid, pn, seconds }, 'Mensagens efemeras enviadas tambem para o PN JID.');
+    try {
+      await sock.sendMessage(jid, { disappearingMessagesInChat: seconds });
+    } catch (error) {
+      if (alternateJid && alternateJid !== jid) {
+        logger.warn(
+          { jid, alternateJid, seconds, err: describeError(error) },
+          'Falha ao configurar mensagens efemeras no JID principal; tentando JID alternativo.',
+        );
+        await sock.sendMessage(alternateJid, { disappearingMessagesInChat: seconds });
+        return;
+      }
+      throw error;
     }
   },
   async sendText(jid, text) {

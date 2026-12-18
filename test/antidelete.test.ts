@@ -86,7 +86,7 @@ void test('reenvia mensagem de texto apagada no proprio chat 1-a-1', async () =>
   assert.equal(calls.length, 1);
 });
 
-void test('ignora grupos, contatos excluidos e recurso desativado', async () => {
+void test('captura grupos, ignora contatos excluidos e recurso desativado', async () => {
   const { actions, calls } = createFakeActions();
   const excludedJid = '5521888888888@s.whatsapp.net';
   const guard = new AntiDeleteGuard({
@@ -95,12 +95,15 @@ void test('ignora grupos, contatos excluidos e recurso desativado', async () => 
     logger: silentLogger,
   });
 
+  // Grupos sao capturados (nao ignorados) a menos que estejam na lista de excluidos
   assert.equal(
     guard.capture('120363000000000000@g.us', 'G1', { kind: 'text', text: 'grupo' }),
-    false,
+    true,
   );
+  assert.equal(guard.stats().count, 1);
+  // Contatos explicitamente excluidos continuam ignorados
   assert.equal(guard.capture(excludedJid, 'E1', { kind: 'text', text: 'excluido' }), false);
-  assert.equal(guard.stats().count, 0);
+  assert.equal(guard.stats().count, 1);
 
   const disabled = new AntiDeleteGuard({
     config: createConfig({ antiDeleteEnabled: false }),

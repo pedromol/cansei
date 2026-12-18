@@ -299,6 +299,23 @@ const antiDelete = new AntiDeleteGuard({
   ...(redisStore ? { store: redisStore } : {}),
   logger,
   resolveJid: (jid) => lidToPn.get(jid) ?? pnToLid.get(jid),
+  notifier,
+  notifyGroup: async (jid: string, content: CapturedContent) => {
+    if (!notifier.enabled) {
+      return;
+    }
+    const author = content.kind === 'text' ? '' : ' (autor desconhecido)';
+    const groupName = jid.replace('@g.us', '');
+    let text = `🗑️ *Mensagem apagada no grupo* ${groupName}${author}`;
+    if (content.kind === 'text') {
+      text += `\n\n${content.text}`;
+    } else if ('caption' in content && content.caption) {
+      text += `\n\n${content.caption}`;
+    } else {
+      text += ` (${content.kind})`;
+    }
+    await notifier.send(text);
+  },
 });
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -640,7 +657,6 @@ function shouldIgnoreChatJid(jid: string | null | undefined): boolean {
   return Boolean(
     isJidNewsletter(jid) ||
       isJidBroadcast(jid) ||
-      isJidGroup(jid) ||
       isJidStatusBroadcast(jid),
   );
 }

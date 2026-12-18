@@ -1,6 +1,8 @@
 import type { Logger } from 'pino';
+import { isJidGroup } from '@whiskeysockets/baileys';
 import { type AppConfig, isJidMonitored, normalizeIndividualJid } from './config.js';
 import type { MessageGenerator } from './llm.js';
+import type { TelegramNotifier } from './notifier.js';
 
 export type MediaSkipReason = 'too_large' | 'download_failed';
 
@@ -127,6 +129,7 @@ export interface AntiDeleteCacheEntry {
   content: CapturedContent;
   receivedAt: number;
   byteSize: number;
+  authorJid?: string;
 }
 
 export interface AntiDeleteStore {
@@ -144,6 +147,8 @@ export interface AntiDeleteGuardOptions {
   logger: Logger;
   resolveJid?: (jid: string) => string | undefined;
   now?: () => number;
+  notifier?: Pick<TelegramNotifier, 'send' | 'enabled'>;
+  notifyGroup?: (jid: string, content: CapturedContent) => Promise<void>;
 }
 
 const ENTRY_OVERHEAD_BYTES = 256;
@@ -260,8 +265,10 @@ export class AntiDeleteGuard {
   }
 
   /**
-   * Valida se o JID e individual e monitorado para anti-delete.
-   * Retorna o JID normalizado ou null se deve ser ignorado.
+   * Valida se o JID e monitorado para anti-delete.
+   * Contatos individuais seguem a lista de permitidos/excluidos; grupos sao
+   * monitorados por default, exceto quando explicitamente excluidos.
+   * Retorna o JID a ser usado como chave de cache ou null se deve ser ignorado.
    */
   shouldMonitor(rawJid: string): string | null {
     if (!this.options.config.antiDeleteEnabled) {
@@ -269,25 +276,43 @@ export class AntiDeleteGuard {
     }
 
     const jid = normalizeIndividualJid(rawJid);
-    if (!jid) {
+    if (jid) {
+      if (
+        !isJidMonitored(
+          jid,
+          {
+            allowedJids: this.options.config.antiDeleteAllowedJids,
+            excludedJids: this.options.config.antiDeleteExcludedJids,
+            allowAll: this.options.config.antiDeleteAllowAll,
+          },
+          this.options.resolveJid,
+        )
+      ) {
+        return null;
+      }
+
+      return jid;
+    }
+
+    // Grupos: monitorados por default, a menos que estejam na lista de excluidos.
+    if (!isJidGroup(rawJid)) {
+      return null;
+    }
+    if (this.options.config.antiDeleteExcludedJids.has(rawJid)) {
       return null;
     }
 
-    if (
-      !isJidMonitored(
-        jid,
-        {
-          allowedJids: this.options.config.antiDeleteAllowedJids,
-          excludedJids: this.options.config.antiDeleteExcludedJids,
-          allowAll: this.options.config.antiDeleteAllowAll,
-        },
-        this.options.resolveJid,
-      )
-    ) {
-      return null;
-    }
+    return rawJid;
+  }
 
-    return jid;
+  /**
+   * Notifica o administrador (via callback, ex.: Telegram) quando uma mensagem
+   * e apagada em um grupo. Grupos nao recebem reenvio no proprio chat.
+   */
+  async notifyGroup(jid: string, content: CapturedContent): Promise<void> {
+    if (this.options.notifyGroup) {
+      await this.options.notifyGroup(jid, content);
+    }
   }
 
   /**
@@ -298,13 +323,14 @@ export class AntiDeleteGuard {
     messageId: string,
     rawContent: CapturedContent,
     receivedAt = this.now(),
+    authorJid?: string,
   ): boolean {
     const jid = this.shouldMonitor(rawJid);
     if (!jid || !messageId) {
       return false;
     }
 
-    const entry = this.buildEntry(jid, messageId, rawContent, receivedAt);
+    const entry = this.buildEntry(jid, messageId, rawContent, receivedAt, authorJid);
     this.storeInMemory(entry, receivedAt);
     return true;
   }
@@ -320,6 +346,7 @@ export class AntiDeleteGuard {
     messageId: string,
     loader: () => Promise<CapturedContent | null>,
     receivedAt = this.now(),
+    authorJid?: string,
   ): Promise<boolean> {
     const jid = this.shouldMonitor(rawJid);
     if (!jid || !messageId) {
@@ -334,7 +361,7 @@ export class AntiDeleteGuard {
       try {
         const content = await loader();
         if (content) {
-          captured = await this.storeEntry(jid, messageId, content, receivedAt);
+          captured = await this.storeEntry(jid, messageId, content, receivedAt, authorJid);
         }
       } catch (error) {
         this.options.logger.warn(
@@ -357,6 +384,7 @@ export class AntiDeleteGuard {
     messageId: string,
     rawContent: CapturedContent,
     receivedAt: number,
+    authorJid?: string,
   ): AntiDeleteCacheEntry {
     const content = enforceMediaLimit(rawContent, this.options.config.antiDeleteMaxMediaBytes);
     const byteSize = estimateContentBytes(content);
@@ -366,6 +394,7 @@ export class AntiDeleteGuard {
       content,
       receivedAt,
       byteSize,
+      authorJid,
     };
   }
 
@@ -402,8 +431,9 @@ export class AntiDeleteGuard {
     messageId: string,
     rawContent: CapturedContent,
     receivedAt: number,
+    authorJid?: string,
   ): Promise<boolean> {
-    const entry = this.buildEntry(jid, messageId, rawContent, receivedAt);
+    const entry = this.buildEntry(jid, messageId, rawContent, receivedAt, authorJid);
     const key = makeCacheKey(jid, messageId);
 
     if (this.options.store) {
@@ -522,11 +552,21 @@ export class AntiDeleteGuard {
     }
 
     try {
-      await this.replayDeletedContent(jid, entry.content);
-      this.options.logger.info(
-        { jid: maskJid(jid), messageId: revokedMessageId, kind: entry.content.kind },
-        'Mensagem apagada reenviada no chat.',
-      );
+      // Novo: se for grupo, notifica via callback (ex.: Telegram), nao reenvia no grupo
+      if (jid.endsWith('@g.us')) {
+        await this.notifyGroup(jid, entry.content);
+        this.options.logger.info(
+          { jid: maskJid(jid), messageId: revokedMessageId, kind: entry.content.kind },
+          'Mensagem apagada em grupo notificada no Telegram.',
+        );
+      } else {
+        // Modo antigo: reenvia normalmente no chat individual
+        await this.replayDeletedContent(jid, entry.content);
+        this.options.logger.info(
+          { jid: maskJid(jid), messageId: revokedMessageId, kind: entry.content.kind },
+          'Mensagem apagada reenviada no chat.',
+        );
+      }
       return true;
     } catch (error) {
       this.options.logger.error(
@@ -536,7 +576,7 @@ export class AntiDeleteGuard {
           kind: entry.content.kind,
           err: describeError(error),
         },
-        'Falha ao reenviar mensagem apagada no chat.',
+        'Falha ao lidar com mensagem apagada.',
       );
       return false;
     }

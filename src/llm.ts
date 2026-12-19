@@ -47,8 +47,16 @@ export const SYSTEM_PROMPT_CALL_REJECT = [
 export const SYSTEM_PROMPT_NO_HELLO = [
   'Escreva uma única frase completa em português brasileiro, com tom propositalmente robótico, seco e meio rude.',
   'Identifique-se explicitamente como a inteligência artificial que gerencia este WhatsApp.',
-  'Contexto: o contato mandou apenas um cumprimento vazio (tipo "oi" ou "tudo bem?") e ficou em silêncio sem dizer o assunto.',
+  'Contexto: o contato mandou apenas um cumprimento ou enrolação vazia (tipo "oi", "bom dia" ou "tá aí?") e ficou em silêncio sem dizer o assunto.',
   'Objetivo: cortar a enrolação de forma impaciente e mandar a pessoa escrever logo o que quer numa mensagem só.',
+  'Regras: entre 10 e 24 palavras; use apenas português brasileiro, sem nenhum termo em inglês; sem emojis e sem markdown; termine com ponto final.',
+].join(' ');
+
+export const SYSTEM_PROMPT_NO_HELLO_REPEAT = [
+  'Escreva uma única frase completa em português brasileiro, com tom propositalmente robótico, bem seco, impaciente e ríspido.',
+  'Identifique-se explicitamente como a inteligência artificial que gerencia este WhatsApp.',
+  'Contexto: este mesmo contato é reincidente e mandou de novo apenas cumprimento vazio ou enrolação sem escrever o assunto.',
+  'Objetivo: cobrar de forma fria e irritada que já foi avisado antes e mandar escrever o assunto completo de uma vez sem enrolação.',
   'Regras: entre 10 e 24 palavras; use apenas português brasileiro, sem nenhum termo em inglês; sem emojis e sem markdown; termine com ponto final.',
 ].join(' ');
 
@@ -100,6 +108,13 @@ export const FALLBACK_NO_HELLO_MESSAGES: readonly string[] = [
   'Sistema automatizado de IA: ninguém tem tempo para esperar depois de um oi seco, mande logo o que você quer.',
   'Resposta automática da inteligência artificial: este usuário não responde só cumprimento; diga direto o motivo da mensagem.',
   'IA gerenciando este WhatsApp: dispense o suspense depois do oi e escreva o assunto completo de uma vez.',
+];
+
+export const FALLBACK_NO_HELLO_REPEAT_MESSAGES: readonly string[] = [
+  'Aviso da IA deste WhatsApp: de novo só cumprimento vazio; já avisamos antes, escreva logo o assunto de uma vez.',
+  'Sistema automatizado de IA: reincidência detectada; pare de mandar oi sem assunto e digite o que precisa numa única mensagem.',
+  'IA gerenciando esta conta: outra vez enrolando sem dizer o motivo; mande o assunto completo ou ficará sem resposta.',
+  'Resposta automática da inteligência artificial: já é repetido esse oi seco sem contexto, vá direto ao ponto agora.',
 ];
 
 export const FALLBACK_MESSAGES: readonly string[] = FALLBACK_WARNING_MESSAGES;
@@ -264,9 +279,11 @@ export function pickFallbackCallRejectMessage(
 }
 
 export function pickFallbackNoHelloMessage(
+  strikeCount = 1,
   pick: <T>(items: readonly T[]) => T = (items) => items[randomInt(items.length)]!,
 ): string {
-  return pick(FALLBACK_NO_HELLO_MESSAGES);
+  const pool = strikeCount >= 2 ? FALLBACK_NO_HELLO_REPEAT_MESSAGES : FALLBACK_NO_HELLO_MESSAGES;
+  return pick(pool);
 }
 
 function describeError(error: unknown): string {
@@ -431,16 +448,27 @@ export class MessageGenerator {
     return { text: pickFallbackCallRejectMessage(this.pick), source: 'fallback' };
   }
 
-  async generateNoHelloReply(): Promise<GeneratedMessage> {
+  async generateNoHelloReply(
+    strikeCount = 1,
+    greetingCount = 1,
+  ): Promise<GeneratedMessage> {
     if (!this.complete) {
-      return { text: pickFallbackNoHelloMessage(this.pick), source: 'fallback' };
+      return { text: pickFallbackNoHelloMessage(strikeCount, this.pick), source: 'fallback' };
     }
+
+    const isRepeat = strikeCount >= 2;
+    const systemPrompt = isRepeat ? SYSTEM_PROMPT_NO_HELLO_REPEAT : SYSTEM_PROMPT_NO_HELLO;
+    const userPrompt = isRepeat
+      ? `Gere a resposta automática agora (esta é a ${strikeCount}ª vez que este contato faz isso${greetingCount > 1 ? `, mandando ${greetingCount} cumprimentos seguidos sem assunto` : ''}).`
+      : greetingCount > 1
+        ? `Gere a resposta automática agora (o contato mandou ${greetingCount} mensagens seguidas só de cumprimento sem dizer o assunto).`
+        : 'Gere a resposta automática agora.';
 
     try {
       const raw = await this.complete({
         model: this.options.model,
-        systemPrompt: SYSTEM_PROMPT_NO_HELLO,
-        userPrompt: 'Gere a resposta automática agora.',
+        systemPrompt,
+        userPrompt,
       });
       const text = sanitizeMessage(raw);
       if (text && countWords(text) >= 8) {
@@ -456,7 +484,7 @@ export class MessageGenerator {
       );
     }
 
-    return { text: pickFallbackNoHelloMessage(this.pick), source: 'fallback' };
+    return { text: pickFallbackNoHelloMessage(strikeCount, this.pick), source: 'fallback' };
   }
 
   async summarizeAudio(transcript: string): Promise<string | null> {

@@ -611,6 +611,35 @@ export class RedisAntiDeleteStore implements AntiDeleteStore {
     }
   }
 
+  /**
+   * Incrementa um contador simples usando apenas GET + SET PX (compativel com
+   * qualquer servidor RESP2 minimalista como o Godis). Retorna null se offline.
+   */
+  async incrementCounter(fullKey: string, ttlMs: number): Promise<number | null> {
+    try {
+      const currentRaw = await this.client.command(['GET', fullKey]);
+      let current = 0;
+      if (typeof currentRaw === 'string' || Buffer.isBuffer(currentRaw)) {
+        const parsed = Number.parseInt(currentRaw.toString('utf8'), 10);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          current = parsed;
+        }
+      } else if (typeof currentRaw === 'number' && Number.isFinite(currentRaw) && currentRaw > 0) {
+        current = Math.floor(currentRaw);
+      }
+
+      const next = current + 1;
+      const ttl = Math.max(1_000, Math.floor(ttlMs));
+      const setRes = await this.client.command(['SET', fullKey, String(next), 'PX', String(ttl)]);
+      if (setRes === 'OK' || (Buffer.isBuffer(setRes) && setRes.toString('utf8') === 'OK')) {
+        return next;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   async close(): Promise<void> {
     await this.client.close();
   }

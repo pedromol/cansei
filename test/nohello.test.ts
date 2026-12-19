@@ -59,6 +59,13 @@ void test('isDryGreeting detecta cumprimentos secos e ignora mensagens com assun
     'eae mano blz?',
     'fala ai, posso perguntar?',
     'oi 👋',
+    'tá ocupado agora?',
+    'pode falar?',
+    'oi, posso te pedir um favor?',
+    'queria falar contigo',
+    'oi sumido',
+    'bom dia, tudo certo?',
+    'preciso conversar',
   ]) {
     assert.equal(isDryGreeting(dry), true, `deveria detectar "${dry}"`);
   }
@@ -66,6 +73,7 @@ void test('isDryGreeting detecta cumprimentos secos e ignora mensagens com assun
   for (const notDry of [
     'oi, que horas voce vem hoje?',
     'bom dia, ja fiz o pix do aluguel',
+    'ta ocupado? preciso do boleto da conta',
     'beleza',
     'joia',
     'suave',
@@ -161,4 +169,62 @@ void test('NoHelloGuard cancela se o contato mandar o assunto ou se nos responde
 
   // Grupos sao sempre ignorados
   assert.equal(guard.observeIncoming('120363111111111@g.us', 'bom dia', currentTime), false);
+});
+
+void test('NoHelloGuard mantem/reinicia timer em combo de cumprimentos e escala strikes em reincidencia', async () => {
+  let currentTime = 1_000_000;
+  const scheduler = new ManualScheduler();
+  const calls: Array<{ strikeCount?: number; greetingCount?: number }> = [];
+  const remoteCounts = new Map<string, number>();
+
+  const guard = new NoHelloGuard({
+    config: makeConfig({ noHelloCooldownMs: 60 * 60 * 1_000, noHelloIdleMs: 30 * 60 * 1_000 }),
+    actions: {
+      async sendText() {},
+    },
+    strikeStore: {
+      async increment(key) {
+        const next = (remoteCounts.get(key) ?? 0) + 1;
+        remoteCounts.set(key, next);
+        return next;
+      },
+    },
+    messages: {
+      async generateNoHelloReply(strikeCount, greetingCount) {
+        calls.push({ strikeCount, greetingCount });
+        return { text: `strike ${strikeCount}`, source: 'llm' };
+      },
+    },
+    logger: silentLogger,
+    scheduler,
+    now: () => currentTime,
+  });
+
+  const jid = '5521333333333@s.whatsapp.net';
+
+  // Combo: "oi" -> "tudo bem?" -> "ta ai?" deve manter apenas 1 timer reiniciado e contar 3 cumprimentos
+  assert.equal(guard.observeIncoming(jid, 'oi', currentTime), true);
+  assert.equal(scheduler.tasks.size, 1);
+
+  currentTime += 5_000;
+  assert.equal(guard.observeIncoming(jid, 'tudo bem?', currentTime), true);
+  assert.equal(scheduler.tasks.size, 1);
+
+  currentTime += 5_000;
+  assert.equal(guard.observeIncoming(jid, 'ta ai?', currentTime), true);
+  assert.equal(scheduler.tasks.size, 1);
+  assert.equal(guard.hasPending(jid), true);
+
+  currentTime += 45_000;
+  await scheduler.runAll();
+
+  assert.deepEqual(calls[0], { strikeCount: 1, greetingCount: 3 });
+
+  // Reincidencia apos cooldown + idle: strike sobe para 2
+  currentTime += 2 * 60 * 60 * 1_000;
+  assert.equal(guard.observeIncoming(jid, 'posso te pedir um favor?', currentTime), true);
+  currentTime += 45_000;
+  await scheduler.runAll();
+
+  assert.deepEqual(calls[1], { strikeCount: 2, greetingCount: 1 });
 });

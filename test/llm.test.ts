@@ -5,6 +5,7 @@ import {
   FALLBACK_CALL_REJECT_MESSAGES,
   FALLBACK_MESSAGES,
   FALLBACK_NO_HELLO_MESSAGES,
+  FALLBACK_NO_HELLO_REPEAT_MESSAGES,
   FALLBACK_VIEW_ONCE_MESSAGES,
   MAX_MESSAGE_WORDS,
   MessageGenerator,
@@ -205,7 +206,11 @@ void test('generateViewOnceRejection usa LLM robotico e cai no pool de fallback 
 });
 
 void test('generateCallRejection e generateNoHelloReply usam LLM e caem nos pools de fallback', async () => {
-  for (const msg of [...FALLBACK_CALL_REJECT_MESSAGES, ...FALLBACK_NO_HELLO_MESSAGES]) {
+  for (const msg of [
+    ...FALLBACK_CALL_REJECT_MESSAGES,
+    ...FALLBACK_NO_HELLO_MESSAGES,
+    ...FALLBACK_NO_HELLO_REPEAT_MESSAGES,
+  ]) {
     assert.ok(countWords(msg) <= MAX_MESSAGE_WORDS, msg);
     assert.ok(sanitizeMessage(msg) !== null, msg);
   }
@@ -234,7 +239,11 @@ void test('generateCallRejection e generateNoHelloReply usam LLM e caem nos pool
   assert.equal(callFb.source, 'fallback');
   assert.equal(callFb.text, FALLBACK_CALL_REJECT_MESSAGES[0]);
 
-  const noHelloFb = await offline.generateNoHelloReply();
+  const noHelloFb = await offline.generateNoHelloReply(1);
   assert.equal(noHelloFb.source, 'fallback');
   assert.equal(noHelloFb.text, FALLBACK_NO_HELLO_MESSAGES[0]);
+
+  const noHelloRepeatFb = await offline.generateNoHelloReply(2, 3);
+  assert.equal(noHelloRepeatFb.source, 'fallback');
+  assert.equal(noHelloRepeatFb.text, FALLBACK_NO_HELLO_REPEAT_MESSAGES[0]);
 });

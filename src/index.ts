@@ -408,11 +408,21 @@ const callGuard = new CallGuard({
   },
 });
 
+const NO_HELLO_STRIKE_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
+
 const noHello = new NoHelloGuard({
   config,
   messages,
   logger,
   resolveJid: (jid) => lidToPn.get(jid) ?? pnToLid.get(jid),
+  ...(redisStore
+    ? {
+        strikeStore: {
+          increment: (contactKey: string) =>
+            redisStore.incrementCounter(`cansei:nohello:strikes:${contactKey}`, NO_HELLO_STRIKE_TTL_MS),
+        },
+      }
+    : {}),
   actions: {
     async sendText(jid, text) {
       const sock = await waitForSocket();

@@ -7,7 +7,11 @@ export interface NoHelloActions {
 }
 
 export interface NoHelloMessageGenerator {
-  generateNoHelloReply(): Promise<GeneratedMessage>;
+  generateNoHelloReply(strikeCount?: number, greetingCount?: number): Promise<GeneratedMessage>;
+}
+
+export interface NoHelloStrikeStore {
+  increment(contactKey: string): Promise<number | null>;
 }
 
 export interface NoHelloScheduler {
@@ -30,6 +34,7 @@ export interface NoHelloGuardOptions {
   config: NoHelloConfig;
   actions: NoHelloActions;
   messages: NoHelloMessageGenerator;
+  strikeStore?: NoHelloStrikeStore;
   logger: Logger;
   resolveJid?: (jid: string) => string | undefined;
   scheduler?: NoHelloScheduler;
@@ -41,8 +46,8 @@ const DEFAULT_SCHEDULER: NoHelloScheduler = {
   clearTimeout: (handle) => globalThis.clearTimeout(handle as NodeJS.Timeout),
 };
 
-const MAX_DRY_GREETING_CHARS = 48;
-const MAX_DRY_GREETING_WORDS = 6;
+const MAX_DRY_GREETING_CHARS = 64;
+const MAX_DRY_GREETING_WORDS = 9;
 
 const OPENING_PATTERNS: readonly RegExp[] = [
   /^o+i+e*$/,
@@ -58,6 +63,8 @@ const OPENING_PATTERNS: readonly RegExp[] = [
   /^b+d+i+a+$/,
   /^b+t+a+r+d+e+$/,
   /^b+n+o+i+t+e+$/,
+  /^s+u+m+i+u+$/,
+  /^s+u+m+i+d+[oa]+$/,
 ];
 
 const MULTIWORD_OPENERS: readonly string[] = [
@@ -70,6 +77,11 @@ const MULTIWORD_OPENERS: readonly string[] = [
   'tudo bom',
   'td bem',
   'td bom',
+  'tudo certo',
+  'td certo',
+  'tudo tranquilo',
+  'tudo joia',
+  'tudo otimo',
   'como vai',
   'como ta',
   'como esta',
@@ -77,18 +89,63 @@ const MULTIWORD_OPENERS: readonly string[] = [
   'como voce ta',
   'como vc esta',
   'como voce esta',
+  'como estao as coisas',
+  'como anda',
+  'como andam as coisas',
+  'e as novidades',
+  'alguma novidade',
   'ta ai',
   'esta ai',
   'ta por ai',
   'ta livre',
+  'ta livre agora',
+  'ta online',
+  'ta on',
+  'ta acordado',
+  'esta acordado',
+  'ta ocupado',
+  'ta ocupada',
+  'esta ocupado',
+  'esta ocupada',
+  'vc ta ocupado',
+  'voce ta ocupado',
+  'voce esta ocupado',
+  'ta trabalhando',
+  'esta trabalhando',
+  'pode falar',
+  'pode falar agora',
+  'da pra falar',
   'ta podendo falar',
   'posso falar',
   'posso perguntar',
   'posso te perguntar',
+  'posso perguntar uma coisa',
+  'posso te perguntar uma coisa',
+  'posso fazer uma pergunta',
   'posso te fazer uma pergunta',
+  'posso pedir um favor',
+  'posso te pedir um favor',
+  'queria te pedir um favor',
+  'preciso de um favor',
+  'queria te pedir uma coisa',
+  'posso te pedir uma coisa',
   'uma duvida',
   'tenho uma duvida',
+  'tenho uma pergunta',
+  'me tira uma duvida',
+  'tira uma duvida',
   'posso tirar uma duvida',
+  'queria falar contigo',
+  'queria falar com voce',
+  'queria falar com vc',
+  'preciso falar contigo',
+  'preciso falar com voce',
+  'preciso falar com vc',
+  'queria conversar',
+  'preciso conversar',
+  'te chamei aqui',
+  'so passando pra dar oi',
+  'so passei pra dar oi',
 ];
 
 const SECONDARY_FILLER_TOKENS = new Set([
@@ -101,9 +158,14 @@ const SECONDARY_FILLER_TOKENS = new Set([
   'tranks',
   'tranquilo',
   'ai',
+  'aqui',
+  'agora',
+  'hoje',
+  'hj',
   'vc',
   'voce',
   'tu',
+  'e',
   'amigo',
   'amiga',
   'mano',
@@ -135,6 +197,7 @@ const SECONDARY_FILLER_TOKENS = new Set([
   'minha',
   'bom',
   'bem',
+  'pfv',
 ]);
 
 function normalizeGreetingText(raw: string): string {
@@ -153,9 +216,10 @@ function collapseRepeats(token: string): string {
 }
 
 /**
- * Identifica cumprimentos secos sem assunto (ex.: "oi", "bom dia",
- * "oi tudo bem?", "opa, ta ai?"). Nao dispara em respostas soltas como
- * "beleza" ou "joia" sem cumprimento de abertura.
+ * Identifica cumprimentos secos e enrolacoes sem assunto (ex.: "oi",
+ * "bom dia", "oi tudo bem?", "ta ocupado?", "posso te pedir um favor?").
+ * Nao dispara em respostas soltas como "beleza" ou "joia" sem abertura,
+ * nem em mensagens que ja tragam um assunto concreto.
  */
 export function isDryGreeting(rawText: string): boolean {
   if (typeof rawText !== 'string') {
@@ -172,7 +236,6 @@ export function isDryGreeting(rawText: string): boolean {
     return false;
   }
 
-  // Remove expressoes multi-palavra conhecidas (do mais longo para o mais curto)
   let remaining = normalized;
   let matchedOpener = false;
 
@@ -217,6 +280,7 @@ function maskJid(jid: string): string {
 interface PendingNoHello {
   replyJid: string;
   handle: unknown;
+  greetingCount: number;
 }
 
 export class NoHelloGuard {
@@ -225,6 +289,7 @@ export class NoHelloGuard {
   private readonly pending = new Map<string, PendingNoHello>();
   private readonly lastActivityAt = new Map<string, number>();
   private readonly lastTriggeredAt = new Map<string, number>();
+  private readonly strikesInMemory = new Map<string, number>();
   private stopped = false;
 
   constructor(private readonly options: NoHelloGuardOptions) {
@@ -275,9 +340,10 @@ export class NoHelloGuard {
 
   /**
    * Observa uma mensagem recebida (!fromMe) em chat 1x1.
-   * - Se houver timer pendente, cancela (o contato mandou o assunto / outra midia).
+   * - Se houver timer pendente e chegar OUTRO cumprimento seco ("oi" + "tudo bem?"),
+   *   reinicia o timer (debounce) em vez de cancelar.
+   * - Se chegar mensagem com assunto real ou midia, cancela o timer pendente.
    * - Se for cumprimento seco em chat inativo fora de cooldown, agenda o timer.
-   * - Caso contrario, registra atividade normal no chat.
    */
   observeIncoming(rawJid: string, text: string | undefined, atMs = this.now()): boolean {
     const normalized = normalizeIndividualJid(rawJid);
@@ -286,9 +352,33 @@ export class NoHelloGuard {
     }
 
     const key = this.canonicalKey(normalized);
+    const isDry = Boolean(text && isDryGreeting(text));
 
-    // Qualquer segunda mensagem do contato cancela o timer pendente
-    if (this.pending.has(key)) {
+    const existing = this.pending.get(key);
+    if (existing) {
+      if (isDry) {
+        this.scheduler.clearTimeout(existing.handle);
+        const nextCount = existing.greetingCount + 1;
+        const handle = this.scheduler.setTimeout(() => {
+          void this.fire(key);
+        }, this.options.config.noHelloDelayMs);
+        this.pending.set(key, {
+          replyJid: rawJid,
+          handle,
+          greetingCount: nextCount,
+        });
+        this.options.logger.debug(
+          {
+            jid: maskJid(normalized),
+            greetingCount: nextCount,
+            delayMs: this.options.config.noHelloDelayMs,
+          },
+          'Novo cumprimento seco em sequencia; reiniciando timer no-hello.',
+        );
+        return true;
+      }
+
+      // Mensagem com assunto real ou midia chegou: cancela o timer!
       this.cancelPending(key);
       this.lastActivityAt.set(key, atMs);
       return false;
@@ -300,7 +390,7 @@ export class NoHelloGuard {
       this.options.config.noHelloIdleMs === 0 ||
       atMs - prevActivity >= this.options.config.noHelloIdleMs;
 
-    if (!text || !isDryGreeting(text)) {
+    if (!isDry) {
       this.lastActivityAt.set(key, atMs);
       return false;
     }
@@ -329,7 +419,7 @@ export class NoHelloGuard {
       void this.fire(key);
     }, this.options.config.noHelloDelayMs);
 
-    this.pending.set(key, { replyJid: rawJid, handle });
+    this.pending.set(key, { replyJid: rawJid, handle, greetingCount: 1 });
     this.options.logger.debug(
       { jid: maskJid(normalized), delayMs: this.options.config.noHelloDelayMs },
       'Cumprimento seco detectado; aguardando assunto antes de responder.',
@@ -361,6 +451,21 @@ export class NoHelloGuard {
     this.pending.delete(key);
   }
 
+  private async incrementStrike(key: string): Promise<number> {
+    const memNext = (this.strikesInMemory.get(key) ?? 0) + 1;
+    let remoteCount: number | null = null;
+    if (this.options.strikeStore) {
+      try {
+        remoteCount = await this.options.strikeStore.increment(key);
+      } catch {
+        remoteCount = null;
+      }
+    }
+    const strikeCount = remoteCount !== null && remoteCount > 0 ? remoteCount : memNext;
+    this.strikesInMemory.set(key, strikeCount);
+    return strikeCount;
+  }
+
   private async fire(key: string): Promise<void> {
     const entry = this.pending.get(key);
     if (!entry || this.stopped) {
@@ -373,13 +478,22 @@ export class NoHelloGuard {
     this.lastActivityAt.set(key, nowMs);
 
     try {
-      const generated = await this.options.messages.generateNoHelloReply();
+      const strikeCount = await this.incrementStrike(key);
+      const generated = await this.options.messages.generateNoHelloReply(
+        strikeCount,
+        entry.greetingCount,
+      );
       if (this.stopped) {
         return;
       }
       await this.options.actions.sendText(entry.replyJid, generated.text);
       this.options.logger.info(
-        { jid: maskJid(entry.replyJid), source: generated.source },
+        {
+          jid: maskJid(entry.replyJid),
+          strikeCount,
+          greetingCount: entry.greetingCount,
+          source: generated.source,
+        },
         'Resposta no-hello enviada apos silencio do contato.',
       );
     } catch (error) {

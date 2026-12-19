@@ -8,7 +8,7 @@ Guia de referência para agentes e contribuidores trabalhando no repositório **
 
 - **Runtime:** Node.js `>=20` (ESM, `"type": "module"`)
 - **Linguagem:** TypeScript (`strict: true`, `noUncheckedIndexedAccess: true`, `module: "NodeNext"`)
-- **Dependências principais:** `@whiskeysockets/baileys` (versão fixa `6.7.24`), `openai`, `pino`, `dotenv`, `qrcode-terminal`
+- **Dependências principais:** `@whiskeysockets/baileys` (versão fixa `7.2.4`), `openai`, `pino`, `dotenv`, `qrcode-terminal`
 - **Testes:** `node:test` + `node:assert/strict` executados com `tsx`
 
 ## Comandos
@@ -85,7 +85,7 @@ Dockerfile                   # Multi-stage Node 22 slim, usuário não-root (nod
 
 ## Pontos de Atenção e Segurança
 
-- **Versão do Baileys pinada:** `@whiskeysockets/baileys` está fixado em `6.7.24` no `package.json`. Não atualize sem validar eventos de `ephemeralExpiration`, `messages.update` (`WAMessageStubType.REVOKE`), `fetchLatestWaWebVersion` e a stanza IQ de bloqueio.
+- **Versão do Baileys pinada:** `@whiskeysockets/baileys` está fixado em `7.2.4` no `package.json`. Não atualize sem validar eventos de `ephemeralExpiration`, `messages.update` (`WAMessageStubType.REVOKE`), `fetchLatestWaWebVersion` e a stanza IQ de bloqueio.
 - **Arquivos sensíveis (nunca commitar):** `.env`, `auth/`, `data/` (`state.json`, `audit.jsonl`) e credenciais reais em `k8s/deployment.yaml`.
 - **Permissões em disco:** diretórios `auth/` e `data/` são criados com `0o700` e arquivos de estado/auditoria com `0o600`.
 - **Variáveis de ambiente:** ao adicionar novas variáveis em `src/config.ts`, atualize também `.env.example`, `k8s/deployment.yaml` e `README.md`.

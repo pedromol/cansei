@@ -5,7 +5,7 @@
   "description": "Monitor de conversas individuais do WhatsApp que reage a desativacoes de mensagens temporarias.",
   "type": "module",
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.0.0"
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",
@@ -15,7 +15,7 @@
     "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "6.7.24",
+    "@whiskeysockets/baileys": "7.2.4",
     "dotenv": "^18.0.10",
     "openai": "^5.23.2",
     "pino": "^10.4.0",

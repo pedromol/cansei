@@ -118,6 +118,8 @@ ANTI_DELETE_TTL_HOURS=48
 ANTI_DELETE_MAX_CACHE_MB=64
 ANTI_DELETE_MAX_MEDIA_MB=15
 ANTI_DELETE_MAX_MESSAGES=2000
+STORAGE_BACKEND=file
+REDIS_STATE_PREFIX=cansei:
 REDIS_URL=redis://godis.godis.svc:6379
 REDIS_KEY_PREFIX=cansei:antidelete:
 REDIS_TIMEOUT_MS=2000
@@ -174,7 +176,9 @@ LOG_LEVEL=info
 | `ANTI_DELETE_MAX_CACHE_MB` | Não | `64` | Limite máximo total (em MB) do cache anti-delete em memória. |
 | `ANTI_DELETE_MAX_MEDIA_MB` | Não | `15` | Tamanho máximo (em MB) por arquivo de mídia baixado para o cache. |
 | `ANTI_DELETE_MAX_MESSAGES` | Não | `2000` | Quantidade máxima de mensagens mantidas simultaneamente no cache em RAM. |
-| `REDIS_URL` | Não | - | URL Redis/Godis (`redis://` ou `rediss://`) usada como storage principal do cache anti-delete; se omitida ou offline, faz fallback automático para RAM. |
+| `STORAGE_BACKEND` | Não | `file` | Backend de persistência principal (`auth`, `state` e `audit`): `file` (disco local) ou `redis` (100% stateless no Redis/Godis, exige `REDIS_URL`). |
+| `REDIS_STATE_PREFIX` | Não | `cansei:` | Prefixo usado para `auth`, `state` e `audit` quando `STORAGE_BACKEND=redis`. |
+| `REDIS_URL` | Não | - | URL Redis/Godis (`redis://` ou `rediss://`) usada como storage principal do cache anti-delete (e da sessão/estado quando `STORAGE_BACKEND=redis`). |
 | `REDIS_KEY_PREFIX` | Não | `cansei:antidelete:` | Prefixo das chaves gravadas no Redis/Godis. |
 | `REDIS_TIMEOUT_MS` | Não | `2000` | Timeout (em ms) de conexão/comando no Redis/Godis antes de degradar para RAM. |
 | `WHISPER_ENABLED` | Não | `false` | Ativa a transcrição automática de áudios recebidos em conversas individuais e grupos, respondendo em reply com o texto puro. |

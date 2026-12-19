@@ -38,6 +38,51 @@ export interface AuditEntry {
 
 export type AuditInput = Omit<AuditEntry, 'timestamp'>;
 
+export interface StatePersistenceAdapter {
+  read(): Promise<string | null>;
+  write(payload: string): Promise<void>;
+  backupCorrupt?(payload: string): Promise<string | null>;
+}
+
+export interface AuditSinkAdapter {
+  append(line: string): Promise<void>;
+}
+
+export interface RedisStateBackend {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string): Promise<void>;
+  appendList(key: string, value: string, maxItems: number): Promise<void>;
+}
+
+export function createRedisStateAdapter(
+  kv: Pick<RedisStateBackend, 'get' | 'set'>,
+  key: string,
+): StatePersistenceAdapter {
+  return {
+    read: () => kv.get(key),
+    write: (payload) => kv.set(key, payload),
+    async backupCorrupt(payload) {
+      const backupKey = `${key}:corrupt-${Date.now()}`;
+      try {
+        await kv.set(backupKey, payload);
+        return backupKey;
+      } catch {
+        return null;
+      }
+    },
+  };
+}
+
+export function createRedisAuditAdapter(
+  kv: Pick<RedisStateBackend, 'appendList'>,
+  key: string,
+  maxEntries = 1_000,
+): AuditSinkAdapter {
+  return {
+    append: (line) => kv.appendList(key, line.trimEnd(), maxEntries),
+  };
+}
+
 export class StateError extends Error {
   constructor(message: string) {
     super(message);
@@ -169,45 +214,85 @@ export function emptyState(now = new Date()): PersistedState {
 }
 
 /**
- * Estado em memoria com persistencia atomica em disco.
+ * Estado em memoria com persistencia atomica em disco ou via adapter externo
+ * (ex.: Redis/Godis).
  *
  * As mutacoes sao serializadas em uma fila interna para evitar gravacoes
- * concorrentes do mesmo arquivo.
+ * concorrentes.
  */
 export class StateStore {
   private state: PersistedState = emptyState();
   private loaded = false;
   private tail: Promise<unknown> = Promise.resolve();
+  private readonly adapter: StatePersistenceAdapter;
 
   constructor(
     readonly filePath: string,
     private readonly logger?: Logger,
+    adapter?: StatePersistenceAdapter,
   ) {
-    mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+    if (adapter) {
+      this.adapter = adapter;
+    } else {
+      mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+      this.adapter = {
+        async read() {
+          try {
+            return await readFile(filePath, 'utf8');
+          } catch (error) {
+            if (asRecord(error)?.code === 'ENOENT') {
+              return null;
+            }
+            throw error;
+          }
+        },
+        async write(payload: string) {
+          const directory = path.dirname(filePath);
+          await mkdir(directory, { recursive: true, mode: 0o700 });
+          const temporary = `${filePath}.${process.pid}.tmp`;
+          await writeFile(temporary, payload, { encoding: 'utf8', mode: 0o600 });
+          await rename(temporary, filePath);
+        },
+        async backupCorrupt() {
+          const backup = `${filePath}.corrupt-${Date.now()}`;
+          try {
+            await rename(filePath, backup);
+            return backup;
+          } catch {
+            return null;
+          }
+        },
+      };
+    }
+  }
+
+  static withAdapter(
+    adapter: StatePersistenceAdapter,
+    label: string,
+    logger?: Logger,
+  ): StateStore {
+    return new StateStore(label, logger, adapter);
   }
 
   async load(): Promise<void> {
+    const content = await this.adapter.read();
+    if (content === null) {
+      this.state = emptyState();
+      await this.persistAtomic();
+      this.loaded = true;
+      return;
+    }
+
     try {
-      const content = await readFile(this.filePath, 'utf8');
       this.state = parsePersistedState(JSON.parse(content) as unknown);
     } catch (error) {
-      const code = asRecord(error)?.code;
-      if (code === 'ENOENT') {
-        this.state = emptyState();
-        await this.persistAtomic();
-      } else if (error instanceof SyntaxError || error instanceof StateError) {
-        const backup = `${this.filePath}.corrupt-${Date.now()}`;
-        try {
-          await rename(this.filePath, backup);
-        } catch {
-          // Se nem o backup funcionar, o erro original ainda e mais util.
-        }
+      if (error instanceof SyntaxError || error instanceof StateError) {
+        const backup = (await this.adapter.backupCorrupt?.(content)) ?? `${this.filePath}.corrupt`;
         throw new StateError(
-          `Nao foi possivel ler ${this.filePath}. O arquivo foi preservado como ${backup}. Corrija ou remova o estado antes de reiniciar. Detalhe: ${error.message}`,
+          `Nao foi possivel ler ${this.filePath}. O estado foi preservado como ${backup}. Corrija ou remova o estado antes de reiniciar. Detalhe: ${error.message}`,
         );
-      } else {
-        throw error;
       }
+      throw error;
     }
 
     this.loaded = true;
@@ -266,27 +351,37 @@ export class StateStore {
   }
 
   private async persistAtomic(): Promise<void> {
-    const directory = path.dirname(this.filePath);
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    const temporary = `${this.filePath}.${process.pid}.tmp`;
     const payload = `${JSON.stringify(this.state, null, 2)}\n`;
-    await writeFile(temporary, payload, { encoding: 'utf8', mode: 0o600 });
-    await rename(temporary, this.filePath);
+    await this.adapter.write(payload);
   }
 }
 
 /**
- * Log de auditoria JSONL. Cada linha e um evento independente, gravado em
- * ordem e sem o conteudo das mensagens trocadas.
+ * Log de auditoria JSONL (em arquivo local ou via adapter externo como Redis).
+ * Cada linha e um evento independente, gravado em ordem e sem o conteudo das
+ * mensagens trocadas.
  */
 export class AuditLogger {
   private tail: Promise<void> = Promise.resolve();
+  private readonly adapter: AuditSinkAdapter;
 
   constructor(
     readonly filePath: string,
     private readonly logger?: Logger,
+    adapter?: AuditSinkAdapter,
   ) {
-    mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+    if (adapter) {
+      this.adapter = adapter;
+    } else {
+      mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+      this.adapter = {
+        append: (line) => appendFile(filePath, line, { encoding: 'utf8', mode: 0o600 }),
+      };
+    }
+  }
+
+  static withAdapter(adapter: AuditSinkAdapter, logger?: Logger): AuditLogger {
+    return new AuditLogger('redis-audit', logger, adapter);
   }
 
   append(input: AuditInput): Promise<void> {
@@ -302,8 +397,8 @@ export class AuditLogger {
 
     const line = `${JSON.stringify(entry)}\n`;
     const run = this.tail.then(
-      () => appendFile(this.filePath, line, { encoding: 'utf8', mode: 0o600 }),
-      () => appendFile(this.filePath, line, { encoding: 'utf8', mode: 0o600 }),
+      () => this.adapter.append(line),
+      () => this.adapter.append(line),
     );
     this.tail = run.then(
       () => undefined,

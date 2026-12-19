@@ -67,6 +67,8 @@ data:
   ANTI_DELETE_MAX_CACHE_MB: "64"
   ANTI_DELETE_MAX_MEDIA_MB: "15"
   ANTI_DELETE_MAX_MESSAGES: "2000"
+  STORAGE_BACKEND: "file"
+  REDIS_STATE_PREFIX: "cansei:"
   REDIS_URL: "redis://godis.godis.svc:6379"
   REDIS_KEY_PREFIX: "cansei:antidelete:"
   REDIS_TIMEOUT_MS: "2000"

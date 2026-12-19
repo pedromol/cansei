@@ -644,3 +644,108 @@ export class RedisAntiDeleteStore implements AntiDeleteStore {
     await this.client.close();
   }
 }
+
+export interface RedisKeyValueStoreOptions {
+  url: string;
+  timeoutMs?: number;
+  maxRetries?: number;
+  retryDelayMs?: number;
+  logger: Logger;
+  now?: () => number;
+}
+
+/**
+ * Cliente KV sobre Redis/Godis voltado para armazenamento principal
+ * (auth do Baileys, estado do guard e auditoria). Usa cooldown zero e
+ * retries curtos para tolerar eleicoes rapidas do Raft sem perder operacoes.
+ */
+export class RedisKeyValueStore {
+  private readonly client: MinimalRedisClient;
+  private readonly maxRetries: number;
+  private readonly retryDelayMs: number;
+
+  constructor(options: RedisKeyValueStoreOptions) {
+    this.client = new MinimalRedisClient({
+      url: options.url,
+      timeoutMs: Math.max(options.timeoutMs ?? 5_000, 5_000),
+      retryCooldownMs: 0,
+      logger: options.logger,
+      ...(options.now ? { now: options.now } : {}),
+    });
+    this.maxRetries = Math.max(0, options.maxRetries ?? 3);
+    this.retryDelayMs = Math.max(0, options.retryDelayMs ?? 300);
+  }
+
+  async ping(): Promise<boolean> {
+    return this.client.ping();
+  }
+
+  async get(key: string): Promise<string | null> {
+    const response = await this.execWithRetry(['GET', key]);
+    if (response === null) {
+      return null;
+    }
+    if (Buffer.isBuffer(response)) {
+      return response.toString('utf8');
+    }
+    if (typeof response === 'string') {
+      return response;
+    }
+    return String(response);
+  }
+
+  async set(key: string, value: string): Promise<void> {
+    const response = await this.execWithRetry(['SET', key, value]);
+    const ok =
+      response === 'OK' || (Buffer.isBuffer(response) && response.toString('utf8') === 'OK');
+    if (!ok) {
+      throw new Error(`Resposta inesperada no SET "${key}": ${String(response)}`);
+    }
+  }
+
+  async del(key: string): Promise<void> {
+    await this.execWithRetry(['DEL', key]);
+  }
+
+  async keys(pattern: string): Promise<string[]> {
+    const response = await this.execWithRetry(['KEYS', pattern]);
+    if (!Array.isArray(response)) {
+      return [];
+    }
+    const result: string[] = [];
+    for (const item of response) {
+      if (Buffer.isBuffer(item)) {
+        result.push(item.toString('utf8'));
+      } else if (typeof item === 'string') {
+        result.push(item);
+      }
+    }
+    return result;
+  }
+
+  async appendList(key: string, value: string, maxItems: number): Promise<void> {
+    await this.execWithRetry(['RPUSH', key, value]);
+    if (maxItems > 0) {
+      await this.execWithRetry(['LTRIM', key, String(-maxItems), '-1']);
+    }
+  }
+
+  async close(): Promise<void> {
+    await this.client.close();
+  }
+
+  private async execWithRetry(args: Array<string | Buffer>): Promise<RespValue> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
+      try {
+        return await this.client.command(args);
+      } catch (error) {
+        lastError = error;
+        if (attempt < this.maxRetries && this.retryDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, this.retryDelayMs * (attempt + 1)));
+        }
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error(describeError(lastError));
+  }
+}

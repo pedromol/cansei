@@ -418,3 +418,30 @@ void test('buildConfig valida variaveis do Whisper (contatos e grupos)', () => {
   assert.equal(customGuards.noHelloIdleMs, 90 * 60 * 1_000);
   assert.equal(customGuards.noHelloCooldownMs, 24 * 60 * 60 * 1_000);
 });
+
+void test('buildConfig valida STORAGE_BACKEND e REDIS_STATE_PREFIX', () => {
+  const defaults = buildConfig(env({ ALLOWED_JIDS: '*' }));
+  assert.equal(defaults.storageBackend, 'file');
+  assert.equal(defaults.redisStatePrefix, 'cansei:');
+
+  assert.throws(
+    () => buildConfig(env({ ALLOWED_JIDS: '*', STORAGE_BACKEND: 'redis' })),
+    /STORAGE_BACKEND=redis exige REDIS_URL/,
+  );
+
+  assert.throws(
+    () => buildConfig(env({ ALLOWED_JIDS: '*', STORAGE_BACKEND: 'postgres' })),
+    /STORAGE_BACKEND invalido/,
+  );
+
+  const redisMode = buildConfig(
+    env({
+      ALLOWED_JIDS: '*',
+      STORAGE_BACKEND: 'redis',
+      REDIS_URL: 'redis://godis.godis.svc:6379',
+      REDIS_STATE_PREFIX: 'custom:',
+    }),
+  );
+  assert.equal(redisMode.storageBackend, 'redis');
+  assert.equal(redisMode.redisStatePrefix, 'custom:');
+});

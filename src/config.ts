@@ -4,6 +4,7 @@ import { config as loadEnv } from 'dotenv';
 
 export const EPHEMERAL_CHOICES = [86_400, 604_800, 7_776_000] as const;
 export type EphemeralSeconds = (typeof EPHEMERAL_CHOICES)[number];
+export type StorageBackend = 'file' | 'redis';
 
 const LOG_LEVELS = new Set([
   'fatal',
@@ -32,6 +33,8 @@ const DEFAULT_ANTI_DELETE_MAX_CACHE_MB = 64;
 const DEFAULT_ANTI_DELETE_MAX_MEDIA_MB = 15;
 const DEFAULT_ANTI_DELETE_MAX_MESSAGES = 2_000;
 const DEFAULT_REDIS_KEY_PREFIX = 'cansei:antidelete:';
+const DEFAULT_REDIS_STATE_PREFIX = 'cansei:';
+const DEFAULT_STORAGE_BACKEND: StorageBackend = 'file';
 const DEFAULT_REDIS_TIMEOUT_MS = 2_000;
 const DEFAULT_WHISPER_ENABLED = false;
 const DEFAULT_WHISPER_BASE_URL = 'http://whisper.whisper.svc:8000';
@@ -100,6 +103,8 @@ export interface AppConfig {
   antiDeleteMaxMessages: number;
   redisUrl?: string;
   redisKeyPrefix: string;
+  redisStatePrefix: string;
+  storageBackend: StorageBackend;
   redisTimeoutMs: number;
   whisperEnabled: boolean;
   whisperBaseUrl: string;
@@ -656,6 +661,17 @@ export function buildConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 
   const redisUrl = readRedisUrl(env, 'REDIS_URL');
   const redisKeyPrefix = readString(env, 'REDIS_KEY_PREFIX') ?? DEFAULT_REDIS_KEY_PREFIX;
+  const redisStatePrefix = readString(env, 'REDIS_STATE_PREFIX') ?? DEFAULT_REDIS_STATE_PREFIX;
+  const storageBackendRaw = (readString(env, 'STORAGE_BACKEND') ?? DEFAULT_STORAGE_BACKEND).toLowerCase();
+  if (storageBackendRaw !== 'file' && storageBackendRaw !== 'redis') {
+    throw new ConfigError(
+      `STORAGE_BACKEND invalido: "${storageBackendRaw}". Use "file" ou "redis".`,
+    );
+  }
+  const storageBackend: StorageBackend = storageBackendRaw;
+  if (storageBackend === 'redis' && !redisUrl) {
+    throw new ConfigError('STORAGE_BACKEND=redis exige REDIS_URL configurada.');
+  }
   const redisTimeoutMs = readInteger(env, 'REDIS_TIMEOUT_MS', DEFAULT_REDIS_TIMEOUT_MS, {
     min: 100,
     max: 30_000,
@@ -775,6 +791,8 @@ export function buildConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     antiDeleteMaxMessages,
     ...(redisUrl ? { redisUrl } : {}),
     redisKeyPrefix,
+    redisStatePrefix,
+    storageBackend,
     redisTimeoutMs,
     whisperEnabled,
     whisperBaseUrl,
@@ -799,7 +817,12 @@ export function buildConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   };
 }
 
-export function ensureRuntimeDirs(config: Pick<AppConfig, 'authDir' | 'dataDir'>): void {
+export function ensureRuntimeDirs(
+  config: Pick<AppConfig, 'authDir' | 'dataDir'> & { storageBackend?: StorageBackend },
+): void {
+  if (config.storageBackend === 'redis') {
+    return;
+  }
   mkdirSync(config.authDir, { recursive: true, mode: 0o700 });
   mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
 }

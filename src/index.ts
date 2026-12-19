@@ -2,10 +2,12 @@ import { randomInt } from 'node:crypto';
 import makeWASocket, {
   areJidsSameUser,
   Browsers,
+  BufferJSON,
   DisconnectReason,
   downloadMediaMessage,
   fetchLatestWaWebVersion,
   getContentType,
+  initAuthCreds,
   isJidBroadcast,
   isJidNewsletter,
   isJidStatusBroadcast,
@@ -13,9 +15,12 @@ import makeWASocket, {
   proto,
   useMultiFileAuthState,
   WAMessageStubType,
+  type AuthenticationState,
   type BinaryNode,
   type Chat,
   type ConnectionState,
+  type SignalDataSet,
+  type SignalDataTypeMap,
   type WACallEvent,
   type WAMessage,
   type WASocket,
@@ -39,8 +44,14 @@ import { EphemeralGuard, type GuardActions } from './guard.js';
 import { MessageGenerator } from './llm.js';
 import { NoHelloGuard } from './nohello.js';
 import { escapeHtml, formatPhoneFromJid, TelegramNotifier } from './notifier.js';
-import { RedisAntiDeleteStore } from './redis.js';
-import { AuditLogger, StateStore } from './state.js';
+import { RedisAntiDeleteStore, RedisKeyValueStore } from './redis.js';
+import { RedisAuthStore } from './redis-auth.js';
+import {
+  AuditLogger,
+  createRedisAuditAdapter,
+  createRedisStateAdapter,
+  StateStore,
+} from './state.js';
 import {
   WhisperTranscriber,
   type WhisperActions,
@@ -73,8 +84,29 @@ const baileysLogger = pino({
   base: { module: 'baileys' },
 });
 
-const state = new StateStore(config.statePath, logger);
-const audit = new AuditLogger(config.auditPath, logger);
+const primaryRedis =
+  config.storageBackend === 'redis' && config.redisUrl
+    ? new RedisKeyValueStore({
+        url: config.redisUrl,
+        timeoutMs: Math.max(config.redisTimeoutMs, 5_000),
+        logger,
+      })
+    : undefined;
+
+const state = primaryRedis
+  ? StateStore.withAdapter(
+      createRedisStateAdapter(primaryRedis, `${config.redisStatePrefix}state`),
+      `redis:${config.redisStatePrefix}state`,
+      logger,
+    )
+  : new StateStore(config.statePath, logger);
+
+const audit = primaryRedis
+  ? AuditLogger.withAdapter(
+      createRedisAuditAdapter(primaryRedis, `${config.redisStatePrefix}audit`),
+      logger,
+    )
+  : new AuditLogger(config.auditPath, logger);
 const notifier = new TelegramNotifier({
   botToken: config.telegramBotToken,
   chatId: config.telegramChatId,
@@ -153,6 +185,21 @@ function waitForSocket(timeoutMs = 120_000): Promise<WASocket> {
 
 const lidToPn = new Map<string, string>();
 const pnToLid = new Map<string, string>();
+
+function registerJidPair(jidA: unknown, jidB: unknown): void {
+  if (typeof jidA !== 'string' || typeof jidB !== 'string' || !jidA || !jidB) {
+    return;
+  }
+  const a = jidA.includes('@') ? jidA : `${jidA}@s.whatsapp.net`;
+  const b = jidB.includes('@') ? jidB : `${jidB}@s.whatsapp.net`;
+  if (a.endsWith('@lid') && b.endsWith('@s.whatsapp.net')) {
+    lidToPn.set(a, b);
+    pnToLid.set(b, a);
+  } else if (b.endsWith('@lid') && a.endsWith('@s.whatsapp.net')) {
+    lidToPn.set(b, a);
+    pnToLid.set(a, b);
+  }
+}
 
 const actions: GuardActions = {
   async setEphemeral(jid, seconds) {
@@ -1044,9 +1091,7 @@ function bindSocketEvents(sock: WASocket): void {
         continue;
       }
       const pnJid = asRecord(update)?.pnJid;
-      if (typeof pnJid === 'string' && pnJid.length > 0) {
-        lidToPn.set(jid, pnJid);
-      }
+      registerJidPair(jid, pnJid);
       const rawExp = asRecord(update)?.ephemeralExpiration;
       const expiration = readExpiration(rawExp);
       if (expiration === undefined) {
@@ -1065,17 +1110,16 @@ function bindSocketEvents(sock: WASocket): void {
       }
 
       const keyRecord = msg.key as Record<string, unknown> | undefined;
-      const rawPn =
-        keyRecord?.senderPn ??
-        keyRecord?.participantPn ??
+      registerJidPair(
+        rawJid,
         keyRecord?.remoteJidAlt ??
-        (msg as unknown as Record<string, unknown>).senderPn;
-
-      if (typeof rawPn === 'string' && rawPn.length > 0) {
-        const fullPn = rawPn.includes('@') ? rawPn : `${rawPn}@s.whatsapp.net`;
-        lidToPn.set(rawJid, fullPn);
-        pnToLid.set(fullPn, rawJid);
-      }
+          keyRecord?.senderPn ??
+          (msg as unknown as Record<string, unknown>).senderPn,
+      );
+      registerJidPair(
+        msg.key?.participant,
+        keyRecord?.participantAlt ?? keyRecord?.participantPn,
+      );
 
       const content = normalizeMessageContent(msg.message);
       const protocolMsg = content?.protocolMessage;
@@ -1231,15 +1275,8 @@ function bindSocketEvents(sock: WASocket): void {
       }
 
       const keyRecord = key as Record<string, unknown> | undefined;
-      const rawPn =
-        keyRecord?.senderPn ??
-        keyRecord?.participantPn ??
-        keyRecord?.remoteJidAlt;
-      if (typeof rawPn === 'string' && rawPn.length > 0) {
-        const fullPn = rawPn.includes('@') ? rawPn : `${rawPn}@s.whatsapp.net`;
-        lidToPn.set(rawJid, fullPn);
-        pnToLid.set(fullPn, rawJid);
-      }
+      registerJidPair(rawJid, keyRecord?.remoteJidAlt ?? keyRecord?.senderPn);
+      registerJidPair(key?.participant, keyRecord?.participantAlt ?? keyRecord?.participantPn);
 
       if (update?.messageStubType === WAMessageStubType.REVOKE) {
         const revokedId = key?.id;
@@ -1266,10 +1303,7 @@ function bindSocketEvents(sock: WASocket): void {
         continue;
       }
       const pn = asRecord(chat)?.pnJid;
-      if (typeof pn === 'string' && pn.length > 0) {
-        lidToPn.set(id, pn);
-        pnToLid.set(pn, id);
-      }
+      registerJidPair(id, pn);
       observeChat(chat, 'upsert');
     }
   });
@@ -1285,12 +1319,14 @@ function bindSocketEvents(sock: WASocket): void {
         continue;
       }
       const pn = asRecord(chat)?.pnJid;
-      if (typeof pn === 'string' && pn.length > 0) {
-        lidToPn.set(id, pn);
-        pnToLid.set(pn, id);
-      }
+      registerJidPair(id, pn);
       observeChat(chat, 'history');
     }
+  });
+
+  sock.ev.on('lid-mapping.update', ({ lid, pn }) => {
+    registerJidPair(lid, pn);
+    logger.debug({ lid, pn }, 'Mapeamento LID <-> PN registrado via lid-mapping.update.');
   });
 
   sock.ev.on('contacts.upsert' as never, ((contacts: unknown[]) => {
@@ -1299,8 +1335,7 @@ function bindSocketEvents(sock: WASocket): void {
       const id = typeof rec?.id === 'string' ? rec.id : null;
       const lid = typeof rec?.lid === 'string' ? rec.lid : null;
       if (id && lid) {
-        lidToPn.set(lid, id);
-        pnToLid.set(id, lid);
+        registerJidPair(lid, id);
         logger.debug({ id, lid }, 'Mapeamento Contato -> LID registrado via contacts.upsert.');
       }
     }
@@ -1312,8 +1347,7 @@ function bindSocketEvents(sock: WASocket): void {
       const id = typeof rec?.id === 'string' ? rec.id : null;
       const lid = typeof rec?.lid === 'string' ? rec.lid : null;
       if (id && lid) {
-        lidToPn.set(lid, id);
-        pnToLid.set(id, lid);
+        registerJidPair(lid, id);
         logger.debug({ id, lid }, 'Mapeamento Contato -> LID registrado via contacts.update.');
       }
     }
@@ -1333,6 +1367,50 @@ async function saveCredsSafely(): Promise<void> {
   }
 }
 
+async function loadAuthState(): Promise<{
+  state: AuthenticationState;
+  saveCreds: () => Promise<void>;
+}> {
+  if (!primaryRedis) {
+    return useMultiFileAuthState(config.authDir);
+  }
+
+  const authStore = new RedisAuthStore({
+    kv: primaryRedis,
+    keyPrefix: config.redisStatePrefix,
+    codec: BufferJSON,
+  });
+  const creds = await authStore.loadCreds(initAuthCreds);
+
+  return {
+    state: {
+      creds,
+      keys: {
+        get: async <T extends keyof SignalDataTypeMap>(type: T, ids: string[]) => {
+          const data = await authStore.getKeys(type, ids, (keyType, value) => {
+            if (keyType === 'app-state-sync-key' && value && typeof value === 'object') {
+              return proto.Message.AppStateSyncKeyData.fromObject(
+                value as Record<string, unknown>,
+              );
+            }
+            return value;
+          });
+          return data as { [id: string]: SignalDataTypeMap[T] };
+        },
+        set: async (data: SignalDataSet) => {
+          await authStore.setKeys(
+            data as Record<string, Record<string, unknown> | undefined>,
+          );
+        },
+        clear: async () => {
+          await authStore.clearKeys();
+        },
+      },
+    },
+    saveCreds: () => authStore.saveCreds(creds),
+  };
+}
+
 async function connect(): Promise<void> {
   if (shuttingDown || connecting) {
     return;
@@ -1340,9 +1418,7 @@ async function connect(): Promise<void> {
 
   connecting = true;
   try {
-    const { state: authState, saveCreds: persistCreds } = await useMultiFileAuthState(
-      config.authDir,
-    );
+    const { state: authState, saveCreds: persistCreds } = await loadAuthState();
     saveCreds = persistCreds;
 
     const { version, isLatest } = await fetchLatestWaWebVersion({}).catch(() => ({
@@ -1412,7 +1488,9 @@ async function handleConnectionUpdate(
 
     if (statusCode === DisconnectReason.loggedOut) {
       logger.error(
-        'Sessao encerrada pelo WhatsApp (loggedOut). Remova a pasta auth/ e escaneie um novo QR Code.',
+        config.storageBackend === 'redis'
+          ? `Sessao encerrada pelo WhatsApp (loggedOut). Remova as chaves ${config.redisStatePrefix}auth:* no Redis/Godis e escaneie um novo QR Code.`
+          : 'Sessao encerrada pelo WhatsApp (loggedOut). Remova a pasta auth/ e escaneie um novo QR Code.',
       );
       await shutdown(1);
       return;
@@ -1511,6 +1589,17 @@ async function shutdown(exitCode: number): Promise<void> {
       logger.error({ err: describeError(error) }, 'Falha ao finalizar o log de auditoria.');
     }
 
+    if (primaryRedis) {
+      try {
+        await primaryRedis.close();
+      } catch (error) {
+        logger.error(
+          { err: describeError(error) },
+          'Falha ao encerrar conexao primaria Redis/Godis.',
+        );
+      }
+    }
+
     try {
       socket?.end(undefined);
     } catch (error) {
@@ -1524,6 +1613,15 @@ async function shutdown(exitCode: number): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  if (primaryRedis) {
+    const primaryOnline = await primaryRedis.ping();
+    if (!primaryOnline) {
+      throw new Error(
+        'Redis/Godis indisponivel para STORAGE_BACKEND=redis. Abortando inicializacao para nao sobrescrever a sessao.',
+      );
+    }
+  }
+
   await state.load();
 
   const redisOnline = redisStore ? await redisStore.ping() : false;
@@ -1531,6 +1629,7 @@ async function main(): Promise<void> {
   logger.info(
     {
       botName: config.botName,
+      storageBackend: config.storageBackend,
       allowAll: config.allowAll,
       allowedContacts: config.allowAll ? 'all' : config.allowedJids.size,
       excludedContacts: config.excludedJids.size,

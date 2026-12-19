@@ -4,7 +4,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import pino from 'pino';
-import { AuditLogger, StateError, StateStore } from '../src/state.js';
+import {
+  AuditLogger,
+  createRedisAuditAdapter,
+  createRedisStateAdapter,
+  StateError,
+  StateStore,
+} from '../src/state.js';
 
 const logger = pino({ level: 'silent' });
 
@@ -115,4 +121,63 @@ void test('AuditLogger grava JSONL estruturado e flush aguarda a fila', async (t
 
   const second = JSON.parse(lines[1]!) as Record<string, unknown>;
   assert.equal(second.details, undefined);
+});
+
+void test('StateStore e AuditLogger funcionam 100% sobre adapter Redis sem tocar disco', async () => {
+  const data = new Map<string, string>();
+  const lists = new Map<string, string[]>();
+  const fakeKv = {
+    async get(key: string) {
+      return data.get(key) ?? null;
+    },
+    async set(key: string, value: string) {
+      data.set(key, value);
+    },
+    async appendList(key: string, value: string, maxItems: number) {
+      const current = lists.get(key) ?? [];
+      current.push(value);
+      lists.set(key, current.slice(-maxItems));
+    },
+  };
+
+  const store = StateStore.withAdapter(
+    createRedisStateAdapter(fakeKv, 'cansei:state'),
+    'redis:cansei:state',
+    logger,
+  );
+  await store.load();
+
+  const jid = '5521999999999@s.whatsapp.net';
+  await store.update(jid, (current) => ({ ...current, offCount: 1, lastKnownExpiration: 604800 }));
+
+  const reloaded = StateStore.withAdapter(
+    createRedisStateAdapter(fakeKv, 'cansei:state'),
+    'redis:cansei:state',
+    logger,
+  );
+  await reloaded.load();
+  assert.equal(reloaded.get(jid).offCount, 1);
+  assert.equal(reloaded.get(jid).lastKnownExpiration, 604800);
+
+  // Estado corrompido gera backup em outra chave e falha explicitamente.
+  data.set('cansei:state', '{ invalido');
+  const corrupt = StateStore.withAdapter(
+    createRedisStateAdapter(fakeKv, 'cansei:state'),
+    'redis:cansei:state',
+    logger,
+  );
+  await assert.rejects(() => corrupt.load(), StateError);
+  assert.ok([...data.keys()].some((k) => k.startsWith('cansei:state:corrupt-')));
+
+  // AuditLogger sobre Redis List respeita maxEntries.
+  const audit = AuditLogger.withAdapter(createRedisAuditAdapter(fakeKv, 'cansei:audit', 2), logger);
+  await audit.append({ jid, event: 'e1', detectedValue: 0, action: 'a1', counter: 1 });
+  await audit.append({ jid, event: 'e2', detectedValue: 0, action: 'a2', counter: 2 });
+  await audit.append({ jid, event: 'e3', detectedValue: 0, action: 'a3', counter: 3 });
+  await audit.flush();
+
+  const auditItems = lists.get('cansei:audit') ?? [];
+  assert.equal(auditItems.length, 2);
+  assert.equal((JSON.parse(auditItems[0]!) as { event: string }).event, 'e2');
+  assert.equal((JSON.parse(auditItems[1]!) as { event: string }).event, 'e3');
 });

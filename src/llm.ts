@@ -29,11 +29,11 @@ export const SYSTEM_PROMPT_DELETED = [
 ].join(' ');
 
 export const SYSTEM_PROMPT_VIEW_ONCE = [
-  'Escreva uma única frase completa e gramaticalmente correta em português brasileiro, com tom robótico e automatizado.',
+  'Escreva uma única frase completa em português brasileiro, com tom propositalmente robótico, seco e meio rude.',
   'Identifique-se explicitamente como a inteligência artificial que gerencia este WhatsApp.',
   'Contexto: o contato enviou uma foto, vídeo ou áudio de visualização única, daqueles que só abrem uma vez.',
-  'Objetivo: informar de forma fria e clara que este usuário não recebe mídias de visualização única.',
-  'Regras: entre 10 e 24 palavras; use apenas português brasileiro, sem nenhum termo em inglês; sem emojis, sem sarcasmo e sem markdown; termine com ponto final.',
+  'Objetivo: cortar seco e avisar de forma impaciente e meio grossa que este usuário não recebe mídias de visualização única e que isso foi descartado.',
+  'Regras: entre 10 e 24 palavras; use apenas português brasileiro, sem nenhum termo em inglês; sem emojis e sem markdown; termine com ponto final.',
 ].join(' ');
 
 export const SYSTEM_PROMPT_AUDIO_SUMMARY = [
@@ -66,10 +66,10 @@ export const FALLBACK_DELETED_TEMPLATES: readonly ((itemLabel: string) => string
 ];
 
 export const FALLBACK_VIEW_ONCE_MESSAGES: readonly string[] = [
-  'Aviso automático da IA deste WhatsApp: este usuário não recebe fotos, vídeos ou áudios de visualização única.',
-  'Mensagem automática da inteligência artificial: mídias que só abrem uma vez não são recebidas neste WhatsApp.',
-  'Sistema automatizado de IA: mídia de visualização única ignorada, pois este usuário não recebe esse tipo de envio.',
-  'Resposta automática da IA que gerencia esta conta: este usuário não recebe arquivos de visualização única.',
+  'Aviso da IA deste WhatsApp: mídia de visualização única descartada; pare de mandar isso, este usuário não recebe esse tipo de arquivo.',
+  'Sistema automatizado de IA: arquivo que só abre uma vez ignorado e descartado; este usuário não tem paciência nem recebe visualização única.',
+  'Resposta automática da IA: mídias de visualização única vão direto para o lixo por aqui, este usuário não recebe isso.',
+  'IA gerenciando este WhatsApp: não mande foto, vídeo ou áudio de visualização única, pois este usuário não recebe esse tipo de envio.',
 ];
 
 export const FALLBACK_MESSAGES: readonly string[] = FALLBACK_WARNING_MESSAGES;

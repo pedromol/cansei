@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import pino from 'pino';
 import {
+  FALLBACK_CALL_REJECT_MESSAGES,
   FALLBACK_MESSAGES,
+  FALLBACK_NO_HELLO_MESSAGES,
   FALLBACK_VIEW_ONCE_MESSAGES,
   MAX_MESSAGE_WORDS,
   MessageGenerator,
@@ -200,4 +202,39 @@ void test('generateViewOnceRejection usa LLM robotico e cai no pool de fallback 
   const fb = await offline.generateViewOnceRejection();
   assert.equal(fb.source, 'fallback');
   assert.equal(fb.text, FALLBACK_VIEW_ONCE_MESSAGES[0]);
+});
+
+void test('generateCallRejection e generateNoHelloReply usam LLM e caem nos pools de fallback', async () => {
+  for (const msg of [...FALLBACK_CALL_REJECT_MESSAGES, ...FALLBACK_NO_HELLO_MESSAGES]) {
+    assert.ok(countWords(msg) <= MAX_MESSAGE_WORDS, msg);
+    assert.ok(sanitizeMessage(msg) !== null, msg);
+  }
+
+  const withLlm = new MessageGenerator({
+    model: 'test',
+    logger,
+    pick: first,
+    complete: async () =>
+      'Aviso da IA deste WhatsApp: pare de ligar e escreva o que precisa.',
+  });
+  const callOk = await withLlm.generateCallRejection(true);
+  assert.equal(callOk.source, 'llm');
+  const noHelloOk = await withLlm.generateNoHelloReply();
+  assert.equal(noHelloOk.source, 'llm');
+
+  const offline = new MessageGenerator({
+    model: 'test',
+    logger,
+    pick: first,
+    complete: async () => {
+      throw new Error('offline');
+    },
+  });
+  const callFb = await offline.generateCallRejection(false);
+  assert.equal(callFb.source, 'fallback');
+  assert.equal(callFb.text, FALLBACK_CALL_REJECT_MESSAGES[0]);
+
+  const noHelloFb = await offline.generateNoHelloReply();
+  assert.equal(noHelloFb.source, 'fallback');
+  assert.equal(noHelloFb.text, FALLBACK_NO_HELLO_MESSAGES[0]);
 });

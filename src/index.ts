@@ -16,6 +16,7 @@ import makeWASocket, {
   type BinaryNode,
   type Chat,
   type ConnectionState,
+  type WACallEvent,
   type WAMessage,
   type WASocket,
 } from '@whiskeysockets/baileys';
@@ -26,6 +27,7 @@ import {
   type AntiDeleteActions,
   type CapturedContent,
 } from './antidelete.js';
+import { CallGuard } from './callguard.js';
 import {
   ConfigError,
   ensureRuntimeDirs,
@@ -35,6 +37,7 @@ import {
 } from './config.js';
 import { EphemeralGuard, type GuardActions } from './guard.js';
 import { MessageGenerator } from './llm.js';
+import { NoHelloGuard } from './nohello.js';
 import { escapeHtml, formatPhoneFromJid, TelegramNotifier } from './notifier.js';
 import { RedisAntiDeleteStore } from './redis.js';
 import { AuditLogger, StateStore } from './state.js';
@@ -372,6 +375,50 @@ const whisper = new WhisperTranscriber({
   summarizer: messages,
   logger,
   resolveJid: (jid) => lidToPn.get(jid) ?? pnToLid.get(jid),
+});
+
+const callGuard = new CallGuard({
+  config,
+  messages,
+  logger,
+  resolveJid: (jid) => lidToPn.get(jid) ?? pnToLid.get(jid),
+  actions: {
+    async rejectCall(callId, callFrom) {
+      const sock = await waitForSocket();
+      await sock.rejectCall(callId, callFrom);
+    },
+    async sendText(jid, text) {
+      const sock = await waitForSocket();
+      await sock.sendMessage(jid, { text });
+    },
+    async notifyRejected({ jid, isVideo }) {
+      if (!notifier.enabled) {
+        return;
+      }
+      const resolvedJid = lidToPn.get(jid) ?? jid;
+      const phone = formatPhoneFromJid(resolvedJid);
+      const kindLabel = isVideo ? 'vídeo' : 'voz';
+      const text = [
+        '📵 <b>[Cansei] Ligação recusada</b>',
+        `<b>Contato:</b> <code>${escapeHtml(phone)}</code>`,
+        `<b>Tipo:</b> chamada de ${kindLabel}`,
+      ].join('\n');
+      await notifier.send(text);
+    },
+  },
+});
+
+const noHello = new NoHelloGuard({
+  config,
+  messages,
+  logger,
+  resolveJid: (jid) => lidToPn.get(jid) ?? pnToLid.get(jid),
+  actions: {
+    async sendText(jid, text) {
+      const sock = await waitForSocket();
+      await sock.sendMessage(jid, { text });
+    },
+  },
 });
 
 const WHISPER_MAX_MESSAGE_AGE_MS = 5 * 60 * 1000;
@@ -964,6 +1011,20 @@ function bindSocketEvents(sock: WASocket): void {
     void handleConnectionUpdate(sock, update);
   });
 
+  sock.ev.on('call', (calls: WACallEvent[]) => {
+    for (const call of calls) {
+      if (!call?.id || !call?.from || shouldIgnoreChatJid(call.from)) {
+        continue;
+      }
+      void callGuard.handleCall(call).catch((error: unknown) => {
+        logger.error(
+          { err: describeError(error), jid: call.from, callId: call.id },
+          'Falha inesperada ao processar evento de ligacao.',
+        );
+      });
+    }
+  });
+
   sock.ev.on('chats.update', (updates) => {
     for (const update of updates) {
       const jid = readChatId(update);
@@ -1085,6 +1146,8 @@ function bindSocketEvents(sock: WASocket): void {
           'Evento de mensagens efemeras recebido via messages.upsert.',
         );
         observeSafely(rawJid, expiration, 'update');
+      } else if (!protocolMsg && msg.key?.fromMe && msg.message) {
+        noHello.observeOutgoing(rawJid);
       } else if (!protocolMsg && !msg.key?.fromMe && msg.message) {
         const msgExp = extractMessageExpiration(msg);
         if (msgExp !== undefined) {
@@ -1099,6 +1162,14 @@ function bindSocketEvents(sock: WASocket): void {
         const messageId = msg.key?.id;
         const tsSec = readNumericField(msg.messageTimestamp);
         const msgAgeMs = tsSec !== undefined ? Date.now() - tsSec * 1000 : 0;
+
+        if (msgAgeMs <= WHISPER_MAX_MESSAGE_AGE_MS) {
+          const incomingText =
+            typeof content?.conversation === 'string'
+              ? content.conversation
+              : content?.extendedTextMessage?.text ?? undefined;
+          noHello.observeIncoming(rawJid, incomingText);
+        }
 
         if (messageId && content && antiDelete.shouldMonitor(rawJid)) {
           if (msgAgeMs <= config.antiDeleteTtlMs) {
@@ -1405,6 +1476,7 @@ async function shutdown(exitCode: number): Promise<void> {
     antiDelete.clear();
     recentAudioMessages.clear();
     handledViewOnceIds.clear();
+    noHello.stop();
     whisper.stop();
 
     if (redisStore) {
@@ -1458,6 +1530,12 @@ async function main(): Promise<void> {
       antiDeleteEnabled: config.antiDeleteEnabled,
       antiEditEnabled: config.antiEditEnabled,
       viewOnceAutoReplyEnabled: config.viewOnceAutoReplyEnabled,
+      callRejectEnabled: config.callRejectEnabled,
+      callRejectExcludedContacts: config.callRejectExcludedJids.size,
+      noHelloEnabled: config.noHelloEnabled,
+      noHelloDelaySeconds: config.noHelloDelayMs / 1_000,
+      noHelloIdleMinutes: config.noHelloIdleMs / 60_000,
+      noHelloCooldownHours: config.noHelloCooldownMs / 3_600_000,
       antiDeleteAllowAll: config.antiDeleteAllowAll,
       antiDeleteAllowedContacts: config.antiDeleteAllowAll
         ? 'all'

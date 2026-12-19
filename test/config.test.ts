@@ -388,4 +388,32 @@ void test('buildConfig valida variaveis do Whisper (contatos e grupos)', () => {
   assert.equal(customExtras.whisperProgressReaction, undefined);
   assert.equal(customExtras.whisperSummaryMinSeconds, 90);
   assert.equal(customExtras.whisperSummaryMinChars, 600);
+
+  // Anti-ligacao e anti-nohello
+  assert.equal(defaults.callRejectEnabled, true);
+  assert.equal(defaults.callRejectCooldownMs, 60_000);
+  assert.equal(defaults.noHelloEnabled, true);
+  assert.equal(defaults.noHelloDelayMs, 45_000);
+  assert.equal(defaults.noHelloIdleMs, 60 * 60 * 1_000);
+  assert.equal(defaults.noHelloCooldownMs, 12 * 60 * 60 * 1_000);
+
+  const customGuards = buildConfig(
+    env({
+      ALLOWED_JIDS: '*',
+      CALL_REJECT_ENABLED: 'true',
+      CALL_REJECT_EXCLUDED_JIDS: '5521999999999',
+      CALL_REJECT_COOLDOWN_SECONDS: '120',
+      NO_HELLO_ENABLED: 'true',
+      NO_HELLO_EXCLUDED_JIDS: '5521888888888',
+      NO_HELLO_DELAY_SECONDS: '30',
+      NO_HELLO_IDLE_MINUTES: '90',
+      NO_HELLO_COOLDOWN_HOURS: '24',
+    }),
+  );
+  assert.equal(customGuards.callRejectExcludedJids.has('5521999999999@s.whatsapp.net'), true);
+  assert.equal(customGuards.callRejectCooldownMs, 120_000);
+  assert.equal(customGuards.noHelloExcludedJids.has('5521888888888@s.whatsapp.net'), true);
+  assert.equal(customGuards.noHelloDelayMs, 30_000);
+  assert.equal(customGuards.noHelloIdleMs, 90 * 60 * 1_000);
+  assert.equal(customGuards.noHelloCooldownMs, 24 * 60 * 60 * 1_000);
 });

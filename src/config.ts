@@ -45,6 +45,12 @@ const DEFAULT_WHISPER_SUMMARY_MIN_SECONDS = 60;
 const DEFAULT_WHISPER_SUMMARY_MIN_CHARS = 450;
 const DEFAULT_ANTI_EDIT_ENABLED = true;
 const DEFAULT_VIEW_ONCE_AUTO_REPLY_ENABLED = true;
+const DEFAULT_CALL_REJECT_ENABLED = true;
+const DEFAULT_CALL_REJECT_COOLDOWN_SECONDS = 60;
+const DEFAULT_NO_HELLO_ENABLED = true;
+const DEFAULT_NO_HELLO_DELAY_SECONDS = 45;
+const DEFAULT_NO_HELLO_IDLE_MINUTES = 60;
+const DEFAULT_NO_HELLO_COOLDOWN_HOURS = 12;
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -73,6 +79,16 @@ export interface AppConfig {
   antiDeleteEnabled: boolean;
   antiEditEnabled: boolean;
   viewOnceAutoReplyEnabled: boolean;
+  callRejectEnabled: boolean;
+  callRejectExcludedJids: ReadonlySet<string>;
+  callRejectCooldownMs: number;
+  noHelloEnabled: boolean;
+  noHelloAllowedJids: ReadonlySet<string>;
+  noHelloExcludedJids: ReadonlySet<string>;
+  noHelloAllowAll: boolean;
+  noHelloDelayMs: number;
+  noHelloIdleMs: number;
+  noHelloCooldownMs: number;
   antiDeleteAllowedJids: ReadonlySet<string>;
   antiDeleteExcludedJids: ReadonlySet<string>;
   antiDeleteAllowAll: boolean;
@@ -557,6 +573,50 @@ export function buildConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     'VIEW_ONCE_AUTO_REPLY_ENABLED',
     DEFAULT_VIEW_ONCE_AUTO_REPLY_ENABLED,
   );
+  const callRejectEnabled = readBoolean(
+    env,
+    'CALL_REJECT_ENABLED',
+    DEFAULT_CALL_REJECT_ENABLED,
+  );
+  const callRejectExcludedJids = parseJidList(
+    env.CALL_REJECT_EXCLUDED_JIDS,
+    'CALL_REJECT_EXCLUDED_JIDS',
+  );
+  const callRejectCooldownSeconds = readInteger(
+    env,
+    'CALL_REJECT_COOLDOWN_SECONDS',
+    DEFAULT_CALL_REJECT_COOLDOWN_SECONDS,
+    { min: 0, max: 86_400 },
+  );
+
+  const noHelloEnabled = readBoolean(env, 'NO_HELLO_ENABLED', DEFAULT_NO_HELLO_ENABLED);
+  const noHelloExcludedJids = parseJidList(
+    env.NO_HELLO_EXCLUDED_JIDS,
+    'NO_HELLO_EXCLUDED_JIDS',
+  );
+  const noHelloAllowedJids = parseAllowedJids(
+    readString(env, 'NO_HELLO_ALLOWED_JIDS') ?? '*',
+    noHelloExcludedJids.size > 0,
+  );
+  const noHelloAllowAll = noHelloAllowedJids.has('*');
+  const noHelloDelaySeconds = readInteger(
+    env,
+    'NO_HELLO_DELAY_SECONDS',
+    DEFAULT_NO_HELLO_DELAY_SECONDS,
+    { min: 5, max: 600 },
+  );
+  const noHelloIdleMinutes = readInteger(
+    env,
+    'NO_HELLO_IDLE_MINUTES',
+    DEFAULT_NO_HELLO_IDLE_MINUTES,
+    { min: 0, max: 10_080 },
+  );
+  const noHelloCooldownHours = readInteger(
+    env,
+    'NO_HELLO_COOLDOWN_HOURS',
+    DEFAULT_NO_HELLO_COOLDOWN_HOURS,
+    { min: 0, max: 24 * 365 },
+  );
   const antiDeleteExcludedJids = parseJidList(
     env.ANTI_DELETE_EXCLUDED_JIDS,
     'ANTI_DELETE_EXCLUDED_JIDS',
@@ -692,6 +752,16 @@ export function buildConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     antiDeleteEnabled,
     antiEditEnabled,
     viewOnceAutoReplyEnabled,
+    callRejectEnabled,
+    callRejectExcludedJids,
+    callRejectCooldownMs: callRejectCooldownSeconds * 1_000,
+    noHelloEnabled,
+    noHelloAllowedJids,
+    noHelloExcludedJids,
+    noHelloAllowAll,
+    noHelloDelayMs: noHelloDelaySeconds * 1_000,
+    noHelloIdleMs: noHelloIdleMinutes * 60 * 1_000,
+    noHelloCooldownMs: noHelloCooldownHours * 60 * 60 * 1_000,
     antiDeleteAllowedJids,
     antiDeleteExcludedJids,
     antiDeleteAllowAll,

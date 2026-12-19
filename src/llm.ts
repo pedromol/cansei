@@ -36,6 +36,22 @@ export const SYSTEM_PROMPT_VIEW_ONCE = [
   'Regras: entre 10 e 24 palavras; use apenas português brasileiro, sem nenhum termo em inglês; sem emojis e sem markdown; termine com ponto final.',
 ].join(' ');
 
+export const SYSTEM_PROMPT_CALL_REJECT = [
+  'Escreva uma única frase completa em português brasileiro, com tom propositalmente robótico, seco e meio rude.',
+  'Identifique-se explicitamente como a inteligência artificial que gerencia este WhatsApp.',
+  'Contexto: o contato tentou ligar pelo WhatsApp e a chamada acabou de ser recusada automaticamente.',
+  'Objetivo: avisar de forma impaciente e seca que este usuário não atende ligações no WhatsApp e mandar escrever por texto.',
+  'Regras: entre 10 e 24 palavras; use apenas português brasileiro, sem nenhum termo em inglês; sem emojis e sem markdown; termine com ponto final.',
+].join(' ');
+
+export const SYSTEM_PROMPT_NO_HELLO = [
+  'Escreva uma única frase completa em português brasileiro, com tom propositalmente robótico, seco e meio rude.',
+  'Identifique-se explicitamente como a inteligência artificial que gerencia este WhatsApp.',
+  'Contexto: o contato mandou apenas um cumprimento vazio (tipo "oi" ou "tudo bem?") e ficou em silêncio sem dizer o assunto.',
+  'Objetivo: cortar a enrolação de forma impaciente e mandar a pessoa escrever logo o que quer numa mensagem só.',
+  'Regras: entre 10 e 24 palavras; use apenas português brasileiro, sem nenhum termo em inglês; sem emojis e sem markdown; termine com ponto final.',
+].join(' ');
+
 export const SYSTEM_PROMPT_AUDIO_SUMMARY = [
   'Você resume transcrições de áudios do WhatsApp em português brasileiro.',
   'Objetivo: entregar um resumo direto e fiel em 2 a 4 tópicos curtos começando com "• ".',
@@ -70,6 +86,20 @@ export const FALLBACK_VIEW_ONCE_MESSAGES: readonly string[] = [
   'Sistema automatizado de IA: arquivo que só abre uma vez ignorado e descartado; este usuário não tem paciência nem recebe visualização única.',
   'Resposta automática da IA: mídias de visualização única vão direto para o lixo por aqui, este usuário não recebe isso.',
   'IA gerenciando este WhatsApp: não mande foto, vídeo ou áudio de visualização única, pois este usuário não recebe esse tipo de envio.',
+];
+
+export const FALLBACK_CALL_REJECT_MESSAGES: readonly string[] = [
+  'Aviso da IA deste WhatsApp: chamada recusada automaticamente; este usuário não atende ligações por aqui, escreva o que precisa.',
+  'Sistema automatizado de IA: ligação rejeitada sem exceção; pare de ligar e mande uma mensagem de texto direta.',
+  'Resposta automática da inteligência artificial: este usuário não atende chamadas de voz ou vídeo no WhatsApp, digite o assunto.',
+  'IA gerenciando esta conta: ligação bloqueada na hora; se for importante, escreva por texto em vez de ligar.',
+];
+
+export const FALLBACK_NO_HELLO_MESSAGES: readonly string[] = [
+  'Aviso da IA deste WhatsApp: sem enrolação com cumprimento vazio, escreva logo qual é o assunto.',
+  'Sistema automatizado de IA: ninguém tem tempo para esperar depois de um oi seco, mande logo o que você quer.',
+  'Resposta automática da inteligência artificial: este usuário não responde só cumprimento; diga direto o motivo da mensagem.',
+  'IA gerenciando este WhatsApp: dispense o suspense depois do oi e escreva o assunto completo de uma vez.',
 ];
 
 export const FALLBACK_MESSAGES: readonly string[] = FALLBACK_WARNING_MESSAGES;
@@ -227,6 +257,18 @@ export function pickFallbackViewOnceMessage(
   return pick(FALLBACK_VIEW_ONCE_MESSAGES);
 }
 
+export function pickFallbackCallRejectMessage(
+  pick: <T>(items: readonly T[]) => T = (items) => items[randomInt(items.length)]!,
+): string {
+  return pick(FALLBACK_CALL_REJECT_MESSAGES);
+}
+
+export function pickFallbackNoHelloMessage(
+  pick: <T>(items: readonly T[]) => T = (items) => items[randomInt(items.length)]!,
+): string {
+  return pick(FALLBACK_NO_HELLO_MESSAGES);
+}
+
 function describeError(error: unknown): string {
   if (error instanceof Error) {
     return error.message;
@@ -358,6 +400,63 @@ export class MessageGenerator {
     }
 
     return { text: pickFallbackViewOnceMessage(this.pick), source: 'fallback' };
+  }
+
+  async generateCallRejection(isVideo = false): Promise<GeneratedMessage> {
+    if (!this.complete) {
+      return { text: pickFallbackCallRejectMessage(this.pick), source: 'fallback' };
+    }
+
+    try {
+      const callKind = isVideo ? 'chamada de vídeo' : 'chamada de voz';
+      const raw = await this.complete({
+        model: this.options.model,
+        systemPrompt: SYSTEM_PROMPT_CALL_REJECT,
+        userPrompt: `Gere a resposta automática agora para uma ${callKind} recusada.`,
+      });
+      const text = sanitizeMessage(raw);
+      if (text && countWords(text) >= 8) {
+        return { text, source: 'llm' };
+      }
+      this.options.logger.warn(
+        'Resposta de ligacao recusada do LLM descartada por violar as regras; usando fallback.',
+      );
+    } catch (error) {
+      this.options.logger.warn(
+        { err: describeError(error) },
+        'Falha ao chamar o LLM para aviso de ligacao recusada; usando fallback.',
+      );
+    }
+
+    return { text: pickFallbackCallRejectMessage(this.pick), source: 'fallback' };
+  }
+
+  async generateNoHelloReply(): Promise<GeneratedMessage> {
+    if (!this.complete) {
+      return { text: pickFallbackNoHelloMessage(this.pick), source: 'fallback' };
+    }
+
+    try {
+      const raw = await this.complete({
+        model: this.options.model,
+        systemPrompt: SYSTEM_PROMPT_NO_HELLO,
+        userPrompt: 'Gere a resposta automática agora.',
+      });
+      const text = sanitizeMessage(raw);
+      if (text && countWords(text) >= 8) {
+        return { text, source: 'llm' };
+      }
+      this.options.logger.warn(
+        'Resposta no-hello do LLM descartada por violar as regras; usando fallback.',
+      );
+    } catch (error) {
+      this.options.logger.warn(
+        { err: describeError(error) },
+        'Falha ao chamar o LLM para resposta no-hello; usando fallback.',
+      );
+    }
+
+    return { text: pickFallbackNoHelloMessage(this.pick), source: 'fallback' };
   }
 
   async summarizeAudio(transcript: string): Promise<string | null> {

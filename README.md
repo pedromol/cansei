@@ -102,6 +102,15 @@ TELEGRAM_CHAT_ID=
 ANTI_DELETE_ENABLED=true
 ANTI_EDIT_ENABLED=true
 VIEW_ONCE_AUTO_REPLY_ENABLED=true
+CALL_REJECT_ENABLED=true
+CALL_REJECT_EXCLUDED_JIDS=
+CALL_REJECT_COOLDOWN_SECONDS=60
+NO_HELLO_ENABLED=true
+NO_HELLO_ALLOWED_JIDS=*
+NO_HELLO_EXCLUDED_JIDS=
+NO_HELLO_DELAY_SECONDS=45
+NO_HELLO_IDLE_MINUTES=60
+NO_HELLO_COOLDOWN_HOURS=12
 ANTI_DELETE_ALLOWED_JIDS=*
 ANTI_DELETE_EXCLUDED_JIDS=
 ANTI_DELETE_TTL_HOURS=48
@@ -148,6 +157,15 @@ LOG_LEVEL=info
 | `ANTI_DELETE_ENABLED` | Não | `true` | Ativa ou desativa o reenvio de mensagens apagadas em conversas 1-a-1. |
 | `ANTI_EDIT_ENABLED` | Não | `true` | Ativa o anti-edição: notifica no Telegram o texto original vs. editado (em chats 1-a-1 e grupos) quando uma mensagem em cache é editada. |
 | `VIEW_ONCE_AUTO_REPLY_ENABLED` | Não | `true` | Quando uma mídia de visualização única é recebida em chat 1-a-1, responde automaticamente com texto robótico (via LLM ou pool fallback) informando que o usuário não recebe esse tipo de mídia, sem tocar na mídia. |
+| `CALL_REJECT_ENABLED` | Não | `true` | Recusa automaticamente chamadas de voz e vídeo recebidas em 1-a-1, responde com texto robótico (LLM ou fallback) e notifica no Telegram. |
+| `CALL_REJECT_EXCLUDED_JIDS` | Não | - | Lista de números isentos cujas ligações nunca são recusadas (ex.: família/emergência). |
+| `CALL_REJECT_COOLDOWN_SECONDS` | Não | `60` | Intervalo mínimo (em segundos) entre respostas automáticas de ligação para o mesmo contato (as ligações seguem sendo recusadas). |
+| `NO_HELLO_ENABLED` | Não | `true` | Detecta cumprimentos secos sem assunto ("oi", "tudo bem?", "bom dia") em chats 1-a-1 inativos e responde secamente se o contato não escrever o assunto dentro do prazo. |
+| `NO_HELLO_ALLOWED_JIDS` | Não | `*` | `*` para todos os contatos individuais ou lista separada por vírgula. |
+| `NO_HELLO_EXCLUDED_JIDS` | Não | - | Lista opcional de contatos isentos do anti-nohello. |
+| `NO_HELLO_DELAY_SECONDS` | Não | `45` | Tempo (em segundos) aguardando o assunto após um cumprimento seco antes de responder. |
+| `NO_HELLO_IDLE_MINUTES` | Não | `60` | Tempo mínimo (em minutos) sem atividade recente no chat para considerar um cumprimento como nova abordagem seca. |
+| `NO_HELLO_COOLDOWN_HOURS` | Não | `12` | Intervalo mínimo (em horas) entre respostas no-hello para o mesmo contato. |
 | `ANTI_DELETE_ALLOWED_JIDS` | Não | `*` | `*` para todos os contatos individuais ou lista separada por vírgula (independente de `ALLOWED_JIDS`). |
 | `ANTI_DELETE_EXCLUDED_JIDS` | Não | - | Lista opcional de contatos isentos do anti-delete. |
 | `ANTI_DELETE_TTL_HOURS` | Não | `48` | Tempo (em horas) que cada mensagem permanece no cache em memória. |

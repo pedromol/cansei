@@ -296,3 +296,23 @@ void test('parseYesNoDecision e judgeDryGreeting classificam SIM/NAO e degradam 
   });
   assert.equal(await offline.judgeDryGreeting('oi sumido'), null);
 });
+
+void test('MessageGenerator respeita botName customizado nos prompts e fallbacks', async () => {
+  let seenSystemPrompt = '';
+  const custom = new MessageGenerator({
+    model: 'test',
+    botName: 'RoboTeste',
+    logger,
+    pick: first,
+    complete: async (req) => {
+      seenSystemPrompt = req.systemPrompt;
+      throw new Error('offline');
+    },
+  });
+
+  const fb = await custom.generateNoHelloReply(1);
+  assert.equal(fb.source, 'fallback');
+  assert.ok(seenSystemPrompt.includes('RoboTeste'));
+  assert.ok(fb.text.includes('RoboTeste'));
+  assert.ok(hasAiIdentity(fb.text));
+});

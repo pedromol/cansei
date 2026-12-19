@@ -54,6 +54,7 @@ void test('parseAllowedJids normaliza, remove duplicatas e exige allowlist', () 
 
 void test('buildConfig aplica defaults seguros', () => {
   const config = buildConfig(env({ ALLOWED_JIDS: '5521999999999' }));
+  assert.equal(config.botName, 'Cansei');
   assert.equal(config.ephemeralSeconds, 604_800);
   assert.equal(config.cooldownMs, 24 * 60 * 60 * 1000);
   assert.equal(config.minDelayMs, 2 * 60 * 1000);

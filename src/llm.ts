@@ -3,62 +3,85 @@ import OpenAI from 'openai';
 import type { Logger } from 'pino';
 
 export const MAX_MESSAGE_WORDS = 25;
+export const DEFAULT_BOT_NAME = 'Cansei';
 
-export const SYSTEM_PROMPT_WARNING = [
-  'Escreva uma única frase curta em português brasileiro.',
-  'Identifique-se claramente como a inteligência artificial responsável por gerenciar este WhatsApp.',
-  'Contexto: o contato desativou as mensagens temporárias pela segunda vez.',
-  'Objetivo: avisar que mensagens temporárias são obrigatórias nesta conta e que serão reativadas em instantes.',
-  'Regras: máximo 22 palavras; tom educado, direto e firme; termine com ponto final.',
-].join(' ');
+export function buildSystemPromptWarning(botName = DEFAULT_BOT_NAME): string {
+  return [
+    'Escreva uma única frase curta em português brasileiro.',
+    `Identifique-se claramente como ${botName}, a inteligência artificial responsável por gerenciar este WhatsApp.`,
+    'Contexto: o contato desativou as mensagens temporárias pela segunda vez.',
+    'Objetivo: avisar que mensagens temporárias são obrigatórias nesta conta e que serão reativadas em instantes.',
+    'Regras: máximo 22 palavras; tom educado, direto e firme; termine com ponto final.',
+  ].join(' ');
+}
 
-export const SYSTEM_PROMPT_FAREWELL = [
-  'Escreva uma única frase curta em português brasileiro.',
-  'Identifique-se claramente como a inteligência artificial responsável por gerenciar este WhatsApp.',
-  'Contexto: o contato desativou as mensagens temporárias pela terceira vez consecutiva.',
-  'Objetivo: avisar que devido à nova desativação o contato está sendo bloqueado pelo sistema.',
-  'Regras: máximo 22 palavras; tom neutro, formal e definitivo; termine com ponto final.',
-].join(' ');
+export function buildSystemPromptFarewell(botName = DEFAULT_BOT_NAME): string {
+  return [
+    'Escreva uma única frase curta em português brasileiro.',
+    `Identifique-se claramente como ${botName}, a inteligência artificial responsável por gerenciar este WhatsApp.`,
+    'Contexto: o contato desativou as mensagens temporárias pela terceira vez consecutiva.',
+    'Objetivo: avisar que devido à nova desativação o contato está sendo bloqueado pelo sistema.',
+    'Regras: máximo 22 palavras; tom neutro, formal e definitivo; termine com ponto final.',
+  ].join(' ');
+}
 
-export const SYSTEM_PROMPT_DELETED = [
-  'Escreva uma única frase curta em português brasileiro para servir de título antes do conteúdo recuperado.',
-  'Identifique-se claramente como a inteligência artificial responsável por gerenciar este WhatsApp.',
-  'Contexto: um conteúdo enviado nesta conversa foi apagado pelo remetente, mas já havia sido registrado e está sendo reenviado com transparência.',
-  'Objetivo: avisar de forma clara que o conteúdo apagado já foi visto/registrado e segue abaixo.',
-  'Regras: máximo 18 palavras; tom educado, transparente e direto; sem sarcasmo, sem acusação direta e sem markdown; termine com dois-pontos (:).',
-].join(' ');
+export function buildSystemPromptDeleted(botName = DEFAULT_BOT_NAME): string {
+  return [
+    'Escreva uma única frase curta em português brasileiro para servir de título antes do conteúdo recuperado.',
+    `Identifique-se claramente como ${botName}, a inteligência artificial responsável por gerenciar este WhatsApp.`,
+    'Contexto: um conteúdo enviado nesta conversa foi apagado pelo remetente, mas já havia sido registrado e está sendo reenviado com transparência.',
+    'Objetivo: avisar de forma clara que o conteúdo apagado já foi visto/registrado e segue abaixo.',
+    'Regras: máximo 18 palavras; tom educado, transparente e direto; sem sarcasmo, sem acusação direta e sem markdown; termine com dois-pontos (:).',
+  ].join(' ');
+}
 
-export const SYSTEM_PROMPT_VIEW_ONCE = [
-  'Escreva uma única frase completa em português brasileiro, com tom propositalmente robótico, seco e meio rude.',
-  'Identifique-se explicitamente como a inteligência artificial que gerencia este WhatsApp.',
-  'Contexto: o contato enviou uma foto, vídeo ou áudio de visualização única, daqueles que só abrem uma vez.',
-  'Objetivo: cortar seco e avisar de forma impaciente e meio grossa que este usuário não recebe mídias de visualização única e que isso foi descartado.',
-  'Regras: entre 10 e 24 palavras; use apenas português brasileiro, sem nenhum termo em inglês; sem emojis e sem markdown; termine com ponto final.',
-].join(' ');
+export function buildSystemPromptViewOnce(botName = DEFAULT_BOT_NAME): string {
+  return [
+    'Escreva uma única frase completa em português brasileiro, com tom propositalmente robótico, seco e meio rude.',
+    `Apresente-se explicitamente como ${botName}, a inteligência artificial que gerencia este WhatsApp.`,
+    'Contexto: o contato enviou uma foto, vídeo ou áudio de visualização única, daqueles que só abrem uma vez.',
+    'Objetivo: cortar seco e avisar de forma impaciente e meio grossa que este usuário não recebe mídias de visualização única e que isso foi descartado.',
+    'Regras: entre 10 e 24 palavras; use apenas português brasileiro, sem nenhum termo em inglês; sem emojis e sem markdown; termine com ponto final.',
+  ].join(' ');
+}
 
-export const SYSTEM_PROMPT_CALL_REJECT = [
-  'Escreva uma única frase completa em português brasileiro, com tom propositalmente robótico, seco e meio rude.',
-  'Identifique-se explicitamente como a inteligência artificial que gerencia este WhatsApp.',
-  'Contexto: o contato tentou ligar pelo WhatsApp e a chamada acabou de ser recusada automaticamente.',
-  'Objetivo: avisar de forma impaciente e seca que este usuário não atende ligações no WhatsApp e mandar escrever por texto.',
-  'Regras: entre 10 e 24 palavras; use apenas português brasileiro, sem nenhum termo em inglês; sem emojis e sem markdown; termine com ponto final.',
-].join(' ');
+export function buildSystemPromptCallReject(botName = DEFAULT_BOT_NAME): string {
+  return [
+    'Escreva uma única frase completa em português brasileiro, com tom propositalmente robótico, seco e meio rude.',
+    `Apresente-se explicitamente como ${botName}, a inteligência artificial que gerencia este WhatsApp.`,
+    'Contexto: o contato tentou ligar pelo WhatsApp e a chamada acabou de ser recusada automaticamente.',
+    'Objetivo: avisar de forma impaciente e seca que este usuário não atende ligações no WhatsApp e mandar escrever por texto.',
+    'Regras: entre 10 e 24 palavras; use apenas português brasileiro, sem nenhum termo em inglês; sem emojis e sem markdown; termine com ponto final.',
+  ].join(' ');
+}
 
-export const SYSTEM_PROMPT_NO_HELLO = [
-  'Escreva uma única frase completa em português brasileiro, com tom propositalmente robótico, seco e meio rude.',
-  'Identifique-se explicitamente como a inteligência artificial que gerencia este WhatsApp.',
-  'Contexto: o contato mandou apenas um cumprimento ou enrolação vazia (tipo "oi", "bom dia" ou "tá aí?") e ficou em silêncio sem dizer o assunto.',
-  'Objetivo: cortar a enrolação de forma impaciente e mandar a pessoa escrever logo o que quer numa mensagem só.',
-  'Regras: entre 10 e 24 palavras; use apenas português brasileiro, sem nenhum termo em inglês; sem emojis e sem markdown; termine com ponto final.',
-].join(' ');
+export function buildSystemPromptNoHello(botName = DEFAULT_BOT_NAME): string {
+  return [
+    'Escreva uma única frase completa em português brasileiro, com tom propositalmente robótico, seco e meio rude.',
+    `Apresente-se explicitamente como ${botName}, a inteligência artificial que gerencia este WhatsApp.`,
+    'Contexto: o contato mandou apenas um cumprimento ou enrolação vazia (tipo "oi", "bom dia" ou "tá aí?") e ficou em silêncio sem dizer o assunto.',
+    'Objetivo: cortar a enrolação de forma impaciente e mandar a pessoa escrever logo o que quer numa mensagem só.',
+    'Regras: entre 10 e 24 palavras; use apenas português brasileiro, sem nenhum termo em inglês; sem emojis e sem markdown; termine com ponto final.',
+  ].join(' ');
+}
 
-export const SYSTEM_PROMPT_NO_HELLO_REPEAT = [
-  'Escreva uma única frase completa em português brasileiro, com tom propositalmente robótico, bem seco, impaciente e ríspido.',
-  'Identifique-se explicitamente como a inteligência artificial que gerencia este WhatsApp.',
-  'Contexto: este mesmo contato é reincidente e mandou de novo apenas cumprimento vazio ou enrolação sem escrever o assunto.',
-  'Objetivo: cobrar de forma fria e irritada que já foi avisado antes e mandar escrever o assunto completo de uma vez sem enrolação.',
-  'Regras: entre 10 e 24 palavras; use apenas português brasileiro, sem nenhum termo em inglês; sem emojis e sem markdown; termine com ponto final.',
-].join(' ');
+export function buildSystemPromptNoHelloRepeat(botName = DEFAULT_BOT_NAME): string {
+  return [
+    'Escreva uma única frase completa em português brasileiro, com tom propositalmente robótico, bem seco, impaciente e ríspido.',
+    `Apresente-se explicitamente como ${botName}, a inteligência artificial que gerencia este WhatsApp.`,
+    'Contexto: este mesmo contato é reincidente e mandou de novo apenas cumprimento vazio ou enrolação sem escrever o assunto.',
+    'Objetivo: cobrar de forma fria e irritada que já foi avisado antes e mandar escrever o assunto completo de uma vez sem enrolação.',
+    'Regras: entre 10 e 24 palavras; use apenas português brasileiro, sem nenhum termo em inglês; sem emojis e sem markdown; termine com ponto final.',
+  ].join(' ');
+}
+
+export const SYSTEM_PROMPT_WARNING = buildSystemPromptWarning(DEFAULT_BOT_NAME);
+export const SYSTEM_PROMPT_FAREWELL = buildSystemPromptFarewell(DEFAULT_BOT_NAME);
+export const SYSTEM_PROMPT_DELETED = buildSystemPromptDeleted(DEFAULT_BOT_NAME);
+export const SYSTEM_PROMPT_VIEW_ONCE = buildSystemPromptViewOnce(DEFAULT_BOT_NAME);
+export const SYSTEM_PROMPT_CALL_REJECT = buildSystemPromptCallReject(DEFAULT_BOT_NAME);
+export const SYSTEM_PROMPT_NO_HELLO = buildSystemPromptNoHello(DEFAULT_BOT_NAME);
+export const SYSTEM_PROMPT_NO_HELLO_REPEAT = buildSystemPromptNoHelloRepeat(DEFAULT_BOT_NAME);
 
 export const SYSTEM_PROMPT_NO_HELLO_JUDGE = [
   'Você classifica mensagens curtas recebidas no WhatsApp em português brasileiro.',
@@ -78,51 +101,84 @@ const FORBIDDEN_SUMMARY_LEAK = /api[ _-]?key|credits?|quota|pollinations|balance
 
 export const SYSTEM_PROMPT = SYSTEM_PROMPT_WARNING;
 
-export const FALLBACK_WARNING_MESSAGES: readonly string[] = [
-  'Olá! Sou o assistente de IA deste WhatsApp: mensagens temporárias são obrigatórias por aqui e serão reativadas em instantes.',
-  'Aviso automático da IA: mensagens temporárias são padrão nesta conversa e serão reabilitadas em instantes.',
-  'Olá! Sou a inteligência artificial gerenciando esta conta. Mensagens temporárias são exigidas e voltarão em breve.',
-];
+export function buildFallbackWarningMessages(botName = DEFAULT_BOT_NAME): readonly string[] {
+  return [
+    `Olá! Aqui é ${botName}, a IA deste WhatsApp: mensagens temporárias são obrigatórias por aqui e serão reativadas em instantes.`,
+    `Aviso automático de ${botName} (IA): mensagens temporárias são padrão nesta conversa e serão reabilitadas em instantes.`,
+    `Olá! Sou ${botName}, a inteligência artificial gerenciando esta conta. Mensagens temporárias são exigidas e voltarão em breve.`,
+  ];
+}
 
-export const FALLBACK_FAREWELL_MESSAGES: readonly string[] = [
-  'Aviso da IA: devido a desativações repetidas das mensagens temporárias, este contato foi bloqueado pelo sistema.',
-  'Olá! Sou o assistente de IA desta conta. Como as mensagens temporárias foram desativadas novamente, o contato foi bloqueado.',
-  'Mensagem automática da IA: regras de mensagens temporárias foram descumpridas repetidamente e o contato foi bloqueado.',
-];
+export function buildFallbackFarewellMessages(botName = DEFAULT_BOT_NAME): readonly string[] {
+  return [
+    `Aviso de ${botName} (IA): devido a desativações repetidas das mensagens temporárias, este contato foi bloqueado pelo sistema.`,
+    `Aqui é ${botName}, assistente de IA desta conta. Como as mensagens temporárias foram desativadas novamente, o contato foi bloqueado.`,
+    `Mensagem automática de ${botName} (IA): regras de mensagens temporárias foram descumpridas repetidamente e o contato foi bloqueado.`,
+  ];
+}
 
-export const FALLBACK_DELETED_TEMPLATES: readonly ((itemLabel: string) => string)[] = [
-  (itemLabel) => `Aviso da IA: já havia registrado ${itemLabel} antes da exclusão:`,
-  (itemLabel) => `Olá! Sou a IA deste WhatsApp: segue o registro de ${itemLabel} após a exclusão:`,
-  (itemLabel) => `Registro automático da IA: ${itemLabel} antes de apagar:`,
-];
+export function buildFallbackDeletedTemplates(
+  botName = DEFAULT_BOT_NAME,
+): readonly ((itemLabel: string) => string)[] {
+  return [
+    (itemLabel) => `Aviso de ${botName} (IA): já havia registrado ${itemLabel} antes da exclusão:`,
+    (itemLabel) => `Aqui é ${botName}, IA deste WhatsApp: segue o registro de ${itemLabel} após a exclusão:`,
+    (itemLabel) => `Registro automático de ${botName} (IA): ${itemLabel} antes de apagar:`,
+  ];
+}
 
-export const FALLBACK_VIEW_ONCE_MESSAGES: readonly string[] = [
-  'Aviso da IA deste WhatsApp: mídia de visualização única descartada; pare de mandar isso, este usuário não recebe esse tipo de arquivo.',
-  'Sistema automatizado de IA: arquivo que só abre uma vez ignorado e descartado; este usuário não tem paciência nem recebe visualização única.',
-  'Resposta automática da IA: mídias de visualização única vão direto para o lixo por aqui, este usuário não recebe isso.',
-  'IA gerenciando este WhatsApp: não mande foto, vídeo ou áudio de visualização única, pois este usuário não recebe esse tipo de envio.',
-];
+export function buildFallbackViewOnceMessages(botName = DEFAULT_BOT_NAME): readonly string[] {
+  return [
+    `Aqui é ${botName}, IA deste WhatsApp: mídia de visualização única descartada; pare de mandar isso, este usuário não recebe esse tipo de arquivo.`,
+    `${botName} (sistema automático de IA): arquivo que só abre uma vez ignorado; este usuário não recebe visualização única.`,
+    `Resposta automática de ${botName} (IA): mídias de visualização única vão direto para o lixo por aqui, este usuário não recebe isso.`,
+    `${botName}, IA gerenciando este WhatsApp: não mande foto, vídeo ou áudio de visualização única, este usuário não recebe esse envio.`,
+  ];
+}
 
-export const FALLBACK_CALL_REJECT_MESSAGES: readonly string[] = [
-  'Aviso da IA deste WhatsApp: chamada recusada automaticamente; este usuário não atende ligações por aqui, escreva o que precisa.',
-  'Sistema automatizado de IA: ligação rejeitada sem exceção; pare de ligar e mande uma mensagem de texto direta.',
-  'Resposta automática da inteligência artificial: este usuário não atende chamadas de voz ou vídeo no WhatsApp, digite o assunto.',
-  'IA gerenciando esta conta: ligação bloqueada na hora; se for importante, escreva por texto em vez de ligar.',
-];
+export function buildFallbackCallRejectMessages(botName = DEFAULT_BOT_NAME): readonly string[] {
+  return [
+    `Aqui é ${botName}, IA deste WhatsApp: chamada recusada automaticamente; este usuário não atende ligações por aqui, escreva o que precisa.`,
+    `${botName} (sistema automático de IA): ligação rejeitada sem exceção; pare de ligar e mande uma mensagem de texto direta.`,
+    `Resposta automática de ${botName} (IA): este usuário não atende chamadas de voz ou vídeo no WhatsApp, digite o assunto.`,
+    `${botName}, IA gerenciando esta conta: ligação bloqueada na hora; se for importante, escreva por texto em vez de ligar.`,
+  ];
+}
 
-export const FALLBACK_NO_HELLO_MESSAGES: readonly string[] = [
-  'Aviso da IA deste WhatsApp: sem enrolação com cumprimento vazio, escreva logo qual é o assunto.',
-  'Sistema automatizado de IA: ninguém tem tempo para esperar depois de um oi seco, mande logo o que você quer.',
-  'Resposta automática da inteligência artificial: este usuário não responde só cumprimento; diga direto o motivo da mensagem.',
-  'IA gerenciando este WhatsApp: dispense o suspense depois do oi e escreva o assunto completo de uma vez.',
-];
+export function buildFallbackNoHelloMessages(botName = DEFAULT_BOT_NAME): readonly string[] {
+  return [
+    `Aqui é ${botName}, IA deste WhatsApp: sem enrolação com cumprimento vazio, escreva logo qual é o assunto.`,
+    `${botName} (sistema automático de IA): ninguém tem tempo para esperar depois de um oi seco, mande logo o que você quer.`,
+    `Resposta automática de ${botName} (IA): este usuário não responde só cumprimento; diga direto o motivo da mensagem.`,
+    `${botName}, IA gerenciando este WhatsApp: dispense o suspense depois do oi e escreva o assunto completo de uma vez.`,
+  ];
+}
 
-export const FALLBACK_NO_HELLO_REPEAT_MESSAGES: readonly string[] = [
-  'Aviso da IA deste WhatsApp: de novo só cumprimento vazio; já avisamos antes, escreva logo o assunto de uma vez.',
-  'Sistema automatizado de IA: reincidência detectada; pare de mandar oi sem assunto e digite o que precisa numa única mensagem.',
-  'IA gerenciando esta conta: outra vez enrolando sem dizer o motivo; mande o assunto completo ou ficará sem resposta.',
-  'Resposta automática da inteligência artificial: já é repetido esse oi seco sem contexto, vá direto ao ponto agora.',
-];
+export function buildFallbackNoHelloRepeatMessages(
+  botName = DEFAULT_BOT_NAME,
+): readonly string[] {
+  return [
+    `Aqui é ${botName}, IA deste WhatsApp: de novo só cumprimento vazio; já avisamos antes, escreva logo o assunto de uma vez.`,
+    `${botName} (sistema automático de IA): reincidência detectada; pare de mandar oi sem assunto e digite tudo numa única mensagem.`,
+    `${botName}, IA gerenciando esta conta: outra vez enrolando sem dizer o motivo; mande o assunto completo ou ficará sem resposta.`,
+    `Resposta automática de ${botName} (IA): já é repetido esse oi seco sem contexto, vá direto ao ponto agora.`,
+  ];
+}
+
+export const FALLBACK_WARNING_MESSAGES: readonly string[] =
+  buildFallbackWarningMessages(DEFAULT_BOT_NAME);
+export const FALLBACK_FAREWELL_MESSAGES: readonly string[] =
+  buildFallbackFarewellMessages(DEFAULT_BOT_NAME);
+export const FALLBACK_DELETED_TEMPLATES: readonly ((itemLabel: string) => string)[] =
+  buildFallbackDeletedTemplates(DEFAULT_BOT_NAME);
+export const FALLBACK_VIEW_ONCE_MESSAGES: readonly string[] =
+  buildFallbackViewOnceMessages(DEFAULT_BOT_NAME);
+export const FALLBACK_CALL_REJECT_MESSAGES: readonly string[] =
+  buildFallbackCallRejectMessages(DEFAULT_BOT_NAME);
+export const FALLBACK_NO_HELLO_MESSAGES: readonly string[] =
+  buildFallbackNoHelloMessages(DEFAULT_BOT_NAME);
+export const FALLBACK_NO_HELLO_REPEAT_MESSAGES: readonly string[] =
+  buildFallbackNoHelloRepeatMessages(DEFAULT_BOT_NAME);
 
 export const FALLBACK_MESSAGES: readonly string[] = FALLBACK_WARNING_MESSAGES;
 
@@ -177,6 +233,7 @@ export interface GeneratedMessage {
 
 export interface MessageGeneratorOptions {
   model: string;
+  botName?: string;
   logger: Logger;
   apiKey?: string;
   complete?: CompletionFactory;
@@ -289,35 +346,46 @@ export function sanitizeAudioSummary(raw: string): string | null {
 export function pickFallbackDeletedHeader(
   itemLabel = 'esta mensagem',
   pick: <T>(items: readonly T[]) => T = (items) => items[randomInt(items.length)]!,
+  botName = DEFAULT_BOT_NAME,
 ): string {
-  return pick(FALLBACK_DELETED_TEMPLATES)(itemLabel);
+  return pick(buildFallbackDeletedTemplates(botName))(itemLabel);
 }
 
 export function pickFallbackMessage(
   kind: 'warning' | 'farewell' = 'warning',
   pick: <T>(items: readonly T[]) => T = (items) => items[randomInt(items.length)]!,
+  botName = DEFAULT_BOT_NAME,
 ): string {
-  const pool = kind === 'farewell' ? FALLBACK_FAREWELL_MESSAGES : FALLBACK_WARNING_MESSAGES;
+  const pool =
+    kind === 'farewell'
+      ? buildFallbackFarewellMessages(botName)
+      : buildFallbackWarningMessages(botName);
   return pick(pool);
 }
 
 export function pickFallbackViewOnceMessage(
   pick: <T>(items: readonly T[]) => T = (items) => items[randomInt(items.length)]!,
+  botName = DEFAULT_BOT_NAME,
 ): string {
-  return pick(FALLBACK_VIEW_ONCE_MESSAGES);
+  return pick(buildFallbackViewOnceMessages(botName));
 }
 
 export function pickFallbackCallRejectMessage(
   pick: <T>(items: readonly T[]) => T = (items) => items[randomInt(items.length)]!,
+  botName = DEFAULT_BOT_NAME,
 ): string {
-  return pick(FALLBACK_CALL_REJECT_MESSAGES);
+  return pick(buildFallbackCallRejectMessages(botName));
 }
 
 export function pickFallbackNoHelloMessage(
   strikeCount = 1,
   pick: <T>(items: readonly T[]) => T = (items) => items[randomInt(items.length)]!,
+  botName = DEFAULT_BOT_NAME,
 ): string {
-  const pool = strikeCount >= 2 ? FALLBACK_NO_HELLO_REPEAT_MESSAGES : FALLBACK_NO_HELLO_MESSAGES;
+  const pool =
+    strikeCount >= 2
+      ? buildFallbackNoHelloRepeatMessages(botName)
+      : buildFallbackNoHelloMessages(botName);
   return pick(pool);
 }
 
@@ -331,12 +399,14 @@ function describeError(error: unknown): string {
 export class MessageGenerator {
   private readonly complete?: CompletionFactory;
   private readonly pick: <T>(items: readonly T[]) => T;
+  private readonly botName: string;
 
   constructor(private readonly options: MessageGeneratorOptions) {
     this.complete =
       options.complete ??
       (options.apiKey ? this.createOpenAiCompleter(options.apiKey) : undefined);
     this.pick = options.pick ?? ((items) => items[randomInt(items.length)]!);
+    this.botName = options.botName?.trim() || DEFAULT_BOT_NAME;
   }
 
   private createOpenAiCompleter(apiKey: string): CompletionFactory {
@@ -364,10 +434,13 @@ export class MessageGenerator {
 
   async generate(kind: 'warning' | 'farewell' = 'warning'): Promise<GeneratedMessage> {
     if (!this.complete) {
-      return { text: pickFallbackMessage(kind, this.pick), source: 'fallback' };
+      return { text: pickFallbackMessage(kind, this.pick, this.botName), source: 'fallback' };
     }
 
-    const systemPrompt = kind === 'farewell' ? SYSTEM_PROMPT_FAREWELL : SYSTEM_PROMPT_WARNING;
+    const systemPrompt =
+      kind === 'farewell'
+        ? buildSystemPromptFarewell(this.botName)
+        : buildSystemPromptWarning(this.botName);
 
     try {
       const raw = await this.complete({
@@ -389,13 +462,13 @@ export class MessageGenerator {
       );
     }
 
-    return { text: pickFallbackMessage(kind, this.pick), source: 'fallback' };
+    return { text: pickFallbackMessage(kind, this.pick, this.botName), source: 'fallback' };
   }
 
   async generateDeletedHeader(itemLabel = 'esta mensagem'): Promise<GeneratedMessage> {
     if (!this.complete) {
       return {
-        text: pickFallbackDeletedHeader(itemLabel, this.pick),
+        text: pickFallbackDeletedHeader(itemLabel, this.pick, this.botName),
         source: 'fallback',
       };
     }
@@ -403,7 +476,7 @@ export class MessageGenerator {
     try {
       const raw = await this.complete({
         model: this.options.model,
-        systemPrompt: SYSTEM_PROMPT_DELETED,
+        systemPrompt: buildSystemPromptDeleted(this.botName),
         userPrompt: `Gere o título para o registro de ${itemLabel} após a exclusão.`,
       });
       const text = sanitizeDeletedHeader(raw);
@@ -421,20 +494,20 @@ export class MessageGenerator {
     }
 
     return {
-      text: pickFallbackDeletedHeader(itemLabel, this.pick),
+      text: pickFallbackDeletedHeader(itemLabel, this.pick, this.botName),
       source: 'fallback',
     };
   }
 
   async generateViewOnceRejection(): Promise<GeneratedMessage> {
     if (!this.complete) {
-      return { text: pickFallbackViewOnceMessage(this.pick), source: 'fallback' };
+      return { text: pickFallbackViewOnceMessage(this.pick, this.botName), source: 'fallback' };
     }
 
     try {
       const raw = await this.complete({
         model: this.options.model,
-        systemPrompt: SYSTEM_PROMPT_VIEW_ONCE,
+        systemPrompt: buildSystemPromptViewOnce(this.botName),
         userPrompt: 'Gere a resposta automática agora.',
       });
       const text = sanitizeMessage(raw);
@@ -456,19 +529,19 @@ export class MessageGenerator {
       );
     }
 
-    return { text: pickFallbackViewOnceMessage(this.pick), source: 'fallback' };
+    return { text: pickFallbackViewOnceMessage(this.pick, this.botName), source: 'fallback' };
   }
 
   async generateCallRejection(isVideo = false): Promise<GeneratedMessage> {
     if (!this.complete) {
-      return { text: pickFallbackCallRejectMessage(this.pick), source: 'fallback' };
+      return { text: pickFallbackCallRejectMessage(this.pick, this.botName), source: 'fallback' };
     }
 
     try {
       const callKind = isVideo ? 'chamada de vídeo' : 'chamada de voz';
       const raw = await this.complete({
         model: this.options.model,
-        systemPrompt: SYSTEM_PROMPT_CALL_REJECT,
+        systemPrompt: buildSystemPromptCallReject(this.botName),
         userPrompt: `Gere a resposta automática agora para uma ${callKind} recusada.`,
       });
       const text = sanitizeMessage(raw);
@@ -485,7 +558,7 @@ export class MessageGenerator {
       );
     }
 
-    return { text: pickFallbackCallRejectMessage(this.pick), source: 'fallback' };
+    return { text: pickFallbackCallRejectMessage(this.pick, this.botName), source: 'fallback' };
   }
 
   async generateNoHelloReply(
@@ -493,11 +566,16 @@ export class MessageGenerator {
     greetingCount = 1,
   ): Promise<GeneratedMessage> {
     if (!this.complete) {
-      return { text: pickFallbackNoHelloMessage(strikeCount, this.pick), source: 'fallback' };
+      return {
+        text: pickFallbackNoHelloMessage(strikeCount, this.pick, this.botName),
+        source: 'fallback',
+      };
     }
 
     const isRepeat = strikeCount >= 2;
-    const systemPrompt = isRepeat ? SYSTEM_PROMPT_NO_HELLO_REPEAT : SYSTEM_PROMPT_NO_HELLO;
+    const systemPrompt = isRepeat
+      ? buildSystemPromptNoHelloRepeat(this.botName)
+      : buildSystemPromptNoHello(this.botName);
     const userPrompt = isRepeat
       ? `Gere a resposta automática agora (esta é a ${strikeCount}ª vez que este contato faz isso${greetingCount > 1 ? `, mandando ${greetingCount} cumprimentos seguidos sem assunto` : ''}).`
       : greetingCount > 1
@@ -524,7 +602,10 @@ export class MessageGenerator {
       );
     }
 
-    return { text: pickFallbackNoHelloMessage(strikeCount, this.pick), source: 'fallback' };
+    return {
+      text: pickFallbackNoHelloMessage(strikeCount, this.pick, this.botName),
+      source: 'fallback',
+    };
   }
 
   async judgeDryGreeting(messageText: string): Promise<boolean | null> {

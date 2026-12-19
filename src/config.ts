@@ -15,6 +15,7 @@ const LOG_LEVELS = new Set([
   'silent',
 ]);
 
+const DEFAULT_BOT_NAME = 'Cansei';
 const DEFAULT_EPHEMERAL_SECONDS: EphemeralSeconds = 604_800;
 const DEFAULT_COOLDOWN_HOURS = 24;
 const DEFAULT_MIN_DELAY_MINUTES = 2;
@@ -60,6 +61,7 @@ export class ConfigError extends Error {
 }
 
 export interface AppConfig {
+  botName: string;
   allowedJids: ReadonlySet<string>;
   excludedJids: ReadonlySet<string>;
   allowAll: boolean;
@@ -496,6 +498,7 @@ function readInteger(
 }
 
 export function buildConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  const botName = readString(env, 'BOT_NAME') ?? DEFAULT_BOT_NAME;
   const excludedJids = parseExcludedJids(env.EXCLUDED_JIDS);
   const allowedJids = parseAllowedJids(env.ALLOWED_JIDS, excludedJids.size > 0);
   const allowAll = allowedJids.has('*');
@@ -733,6 +736,7 @@ export function buildConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   }
 
   return {
+    botName,
     allowedJids,
     excludedJids,
     allowAll,

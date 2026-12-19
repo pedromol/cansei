@@ -84,6 +84,7 @@ Edite o `.env` com suas configurações. As pastas `auth/` e `data/` nunca devem
 ## Configuração do `.env`
 
 ```dotenv
+BOT_NAME=Cansei
 ALLOWED_JIDS=*
 EXCLUDED_JIDS=5521999999999,5521888888888
 EPHEMERAL_SECONDS=604800
@@ -139,6 +140,7 @@ LOG_LEVEL=info
 
 | Variável | Obrigatória | Padrão | Descrição |
 | --- | --- | --- | --- |
+| `BOT_NAME` | Não | `Cansei` | Nome pelo qual a IA se apresenta nas respostas automáticas e fallbacks. |
 | `ALLOWED_JIDS` | Sim | `*` | `*` para monitorar todas as conversas individuais, ou lista de números separados por vírgula. Aceita formatos com ou sem `+` e pontuação. |
 | `EXCLUDED_JIDS` | Não | - | Lista de números isentos que nunca sofrem intervenção nem punição. |
 | `EPHEMERAL_SECONDS` | Não | `604800` | Duração das mensagens ao reativar. Valores aceitos: `86400` (24h), `604800` (7 dias) ou `7776000` (90 dias). |

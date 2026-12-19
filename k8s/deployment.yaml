@@ -26,6 +26,8 @@ metadata:
   name: cansei-config
   namespace: cansei
 data:
+  # Nome da IA exibido nas respostas automaticas.
+  BOT_NAME: "Cansei"
   # Contatos vigiados ("*" para todos os contatos individuais ou lista separada por virgula).
   ALLOWED_JIDS: "*"
   # Lista opcional de contatos isentos (separados por virgula).

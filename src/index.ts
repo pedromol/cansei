@@ -83,6 +83,7 @@ const notifier = new TelegramNotifier({
 });
 const messages = new MessageGenerator({
   model: config.openaiModel,
+  botName: config.botName,
   baseUrl: config.openaiBaseUrl,
   timeoutMs: config.openaiTimeoutMs,
   maxRetries: config.openaiMaxRetries,
@@ -1529,6 +1530,7 @@ async function main(): Promise<void> {
 
   logger.info(
     {
+      botName: config.botName,
       allowAll: config.allowAll,
       allowedContacts: config.allowAll ? 'all' : config.allowedJids.size,
       excludedContacts: config.excludedJids.size,

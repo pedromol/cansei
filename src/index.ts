@@ -1,18 +1,19 @@
 import { randomInt } from 'node:crypto';
 import makeWASocket, {
+  areJidsSameUser,
   Browsers,
   DisconnectReason,
   downloadMediaMessage,
   fetchLatestWaWebVersion,
   getContentType,
   isJidBroadcast,
-  isJidGroup,
   isJidNewsletter,
   isJidStatusBroadcast,
   normalizeMessageContent,
   proto,
   useMultiFileAuthState,
   WAMessageStubType,
+  type BinaryNode,
   type Chat,
   type ConnectionState,
   type WAMessage,
@@ -902,6 +903,59 @@ function shouldIgnoreChatJid(jid: string | null | undefined): boolean {
  * defensiva e campos ausentes/invalidos sao ignorados.
  */
 function bindSocketEvents(sock: WASocket): void {
+  sock.ws.on('CB:message', (node: BinaryNode) => {
+    if (!config.viewOnceAutoReplyEnabled) {
+      return;
+    }
+    const attrs = node?.attrs;
+    const from = attrs?.from;
+    if (!from || attrs.recipient || attrs.offline || shouldIgnoreChatJid(from)) {
+      return;
+    }
+    // Estritamente 1x1 (@s.whatsapp.net ou @lid), nunca grupos ou canais.
+    if (!normalizeIndividualJid(from)) {
+      return;
+    }
+    const meId = sock.user?.id;
+    const meLid = (sock.user as { lid?: string } | undefined)?.lid;
+    if ((meId && areJidsSameUser(from, meId)) || (meLid && areJidsSameUser(from, meLid))) {
+      return;
+    }
+    const children = Array.isArray(node.content) ? node.content : [];
+    const hasViewOnceUnavailable = children.some(
+      (child) =>
+        child &&
+        typeof child === 'object' &&
+        (child as BinaryNode).tag === 'unavailable' &&
+        (child as BinaryNode).attrs?.type === 'view_once',
+    );
+    if (!hasViewOnceUnavailable) {
+      return;
+    }
+
+    const messageId = attrs.id;
+    const tsSec = attrs.t ? Number(attrs.t) : undefined;
+    const stubMsg: WAMessage = {
+      key: {
+        remoteJid: from,
+        fromMe: false,
+        id: messageId,
+      },
+      ...(tsSec !== undefined && Number.isFinite(tsSec) ? { messageTimestamp: tsSec } : {}),
+    };
+
+    logger.debug(
+      { jid: from, messageId },
+      'Stanza <unavailable type="view_once"/> detectada via CB:message.',
+    );
+    void handleViewOnceAutoReply(from, stubMsg).catch((error: unknown) => {
+      logger.error(
+        { err: describeError(error), jid: from, messageId },
+        'Falha ao enviar aviso automatico de midia viewOnce via CB:message.',
+      );
+    });
+  });
+
   sock.ev.on('creds.update', () => {
     void saveCredsSafely();
   });

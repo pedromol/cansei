@@ -10,6 +10,7 @@ import {
   MAX_MESSAGE_WORDS,
   MessageGenerator,
   countWords,
+  hasAiIdentity,
   sanitizeAudioSummary,
   sanitizeDeletedHeader,
   sanitizeMessage,
@@ -207,13 +208,29 @@ void test('generateViewOnceRejection usa LLM robotico e cai no pool de fallback 
 
 void test('generateCallRejection e generateNoHelloReply usam LLM e caem nos pools de fallback', async () => {
   for (const msg of [
+    ...FALLBACK_VIEW_ONCE_MESSAGES,
     ...FALLBACK_CALL_REJECT_MESSAGES,
     ...FALLBACK_NO_HELLO_MESSAGES,
     ...FALLBACK_NO_HELLO_REPEAT_MESSAGES,
   ]) {
     assert.ok(countWords(msg) <= MAX_MESSAGE_WORDS, msg);
     assert.ok(sanitizeMessage(msg) !== null, msg);
+    assert.ok(hasAiIdentity(msg), `fallback deveria se identificar como IA: ${msg}`);
   }
+
+  // Rejeita resposta do LLM que nao se identifica como IA (cai no fallback)
+  const missingIdentity = new MessageGenerator({
+    model: 'test',
+    logger,
+    pick: first,
+    complete: async () => 'Para de mandar oi seco e escreve logo o que você quer.',
+  });
+  const noIdNoHello = await missingIdentity.generateNoHelloReply(1);
+  assert.equal(noIdNoHello.source, 'fallback');
+  const noIdCall = await missingIdentity.generateCallRejection(false);
+  assert.equal(noIdCall.source, 'fallback');
+  const noIdViewOnce = await missingIdentity.generateViewOnceRejection();
+  assert.equal(noIdViewOnce.source, 'fallback');
 
   const withLlm = new MessageGenerator({
     model: 'test',

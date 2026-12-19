@@ -124,6 +124,12 @@ const FORBIDDEN_CONTENT =
 
 const FORBIDDEN_ACCUSATION = /voc[eê]\s+(?:desativ|remove|tir)/i;
 const FORBIDDEN_VIEW_ONCE_ENGLISH = /\bview[\s_-]?once\b/i;
+const AI_IDENTITY_PATTERN =
+  /\b(?:ia|i\.a\.|intelig[eê]ncia artificial|rob[oô]|assistente|sistema autom[aá]tic[oa]|sistema automatizado|mensagem autom[aá]tica|resposta autom[aá]tica|bot)\b/i;
+
+export function hasAiIdentity(text: string): boolean {
+  return AI_IDENTITY_PATTERN.test(text);
+}
 
 export interface CompletionRequest {
   model: string;
@@ -403,7 +409,12 @@ export class MessageGenerator {
         userPrompt: 'Gere a resposta automática agora.',
       });
       const text = sanitizeMessage(raw);
-      if (text && countWords(text) >= 8 && !FORBIDDEN_VIEW_ONCE_ENGLISH.test(text)) {
+      if (
+        text &&
+        countWords(text) >= 8 &&
+        hasAiIdentity(text) &&
+        !FORBIDDEN_VIEW_ONCE_ENGLISH.test(text)
+      ) {
         return { text, source: 'llm' };
       }
       this.options.logger.warn(
@@ -432,7 +443,7 @@ export class MessageGenerator {
         userPrompt: `Gere a resposta automática agora para uma ${callKind} recusada.`,
       });
       const text = sanitizeMessage(raw);
-      if (text && countWords(text) >= 8) {
+      if (text && countWords(text) >= 8 && hasAiIdentity(text)) {
         return { text, source: 'llm' };
       }
       this.options.logger.warn(
@@ -471,7 +482,7 @@ export class MessageGenerator {
         userPrompt,
       });
       const text = sanitizeMessage(raw);
-      if (text && countWords(text) >= 8) {
+      if (text && countWords(text) >= 8 && hasAiIdentity(text)) {
         return { text, source: 'llm' };
       }
       this.options.logger.warn(

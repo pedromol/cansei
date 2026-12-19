@@ -168,11 +168,26 @@ void test('generateViewOnceRejection usa LLM robotico e cai no pool de fallback 
     logger,
     pick: first,
     complete: async () =>
-      'Sistema de IA: este usuario nao recebe midias de visualizacao unica.',
+      'Aviso automático da IA deste WhatsApp: este usuário não recebe mídias de visualização única.',
   });
   const ok = await withLlm.generateViewOnceRejection();
   assert.equal(ok.source, 'llm');
-  assert.equal(ok.text, 'Sistema de IA: este usuario nao recebe midias de visualizacao unica.');
+  assert.equal(
+    ok.text,
+    'Aviso automático da IA deste WhatsApp: este usuário não recebe mídias de visualização única.',
+  );
+
+  // Rejeita resposta com termo em ingles "view once" e cai no fallback
+  const englishLeak = new MessageGenerator({
+    model: 'test',
+    logger,
+    pick: first,
+    complete: async () =>
+      'Sistema automatizado de IA: este WhatsApp não recebe mídia view once.',
+  });
+  const leakFallback = await englishLeak.generateViewOnceRejection();
+  assert.equal(leakFallback.source, 'fallback');
+  assert.equal(leakFallback.text, FALLBACK_VIEW_ONCE_MESSAGES[0]);
 
   const offline = new MessageGenerator({
     model: 'test',

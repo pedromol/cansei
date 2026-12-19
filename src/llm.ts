@@ -29,11 +29,11 @@ export const SYSTEM_PROMPT_DELETED = [
 ].join(' ');
 
 export const SYSTEM_PROMPT_VIEW_ONCE = [
-  'Escreva uma única frase curta em português brasileiro, com tom propositalmente robótico e automatizado.',
-  'Identifique-se explicitamente como uma inteligência artificial / sistema automatizado gerenciando este WhatsApp.',
-  'Contexto: o contato enviou uma mídia de visualização única (view once).',
-  'Objetivo: informar de forma fria e mecânica que este usuário não recebe esse tipo de mídia.',
-  'Regras: máximo 24 palavras; tom bem robótico e impessoal; sem emojis, sem sarcasmo, sem markdown; termine com ponto final.',
+  'Escreva uma única frase completa e gramaticalmente correta em português brasileiro, com tom robótico e automatizado.',
+  'Identifique-se explicitamente como a inteligência artificial que gerencia este WhatsApp.',
+  'Contexto: o contato enviou uma foto, vídeo ou áudio de visualização única, daqueles que só abrem uma vez.',
+  'Objetivo: informar de forma fria e clara que este usuário não recebe mídias de visualização única.',
+  'Regras: entre 10 e 24 palavras; use apenas português brasileiro, sem nenhum termo em inglês; sem emojis, sem sarcasmo e sem markdown; termine com ponto final.',
 ].join(' ');
 
 export const SYSTEM_PROMPT_AUDIO_SUMMARY = [
@@ -66,10 +66,10 @@ export const FALLBACK_DELETED_TEMPLATES: readonly ((itemLabel: string) => string
 ];
 
 export const FALLBACK_VIEW_ONCE_MESSAGES: readonly string[] = [
-  'Sistema automatizado de IA: mídia de visualização única detectada e ignorada, pois este usuário não recebe esse tipo de arquivo.',
-  'Resposta automática da inteligência artificial: este usuário não recebe nem processa mídias de visualização única.',
-  'Aviso do assistente de IA: protocolo de visualização única não suportado; este usuário não recebe esse tipo de mídia.',
-  'Mensagem gerada por inteligência artificial: mídias de visualização única são descartadas automaticamente e não são recebidas por este usuário.',
+  'Aviso automático da IA deste WhatsApp: este usuário não recebe fotos, vídeos ou áudios de visualização única.',
+  'Mensagem automática da inteligência artificial: mídias que só abrem uma vez não são recebidas neste WhatsApp.',
+  'Sistema automatizado de IA: mídia de visualização única ignorada, pois este usuário não recebe esse tipo de envio.',
+  'Resposta automática da IA que gerencia esta conta: este usuário não recebe arquivos de visualização única.',
 ];
 
 export const FALLBACK_MESSAGES: readonly string[] = FALLBACK_WARNING_MESSAGES;
@@ -78,6 +78,7 @@ const FORBIDDEN_CONTENT =
   /bloquear|denunciar|amea[cç]a|xing|sarcas|https?:\/\/|api[ _-]?key|credits?|quota|pollinations|balance/i;
 
 const FORBIDDEN_ACCUSATION = /voc[eê]\s+(?:desativ|remove|tir)/i;
+const FORBIDDEN_VIEW_ONCE_ENGLISH = /\bview[\s_-]?once\b/i;
 
 export interface CompletionRequest {
   model: string;
@@ -343,7 +344,7 @@ export class MessageGenerator {
         userPrompt: 'Gere a resposta automática agora.',
       });
       const text = sanitizeMessage(raw);
-      if (text) {
+      if (text && countWords(text) >= 8 && !FORBIDDEN_VIEW_ONCE_ENGLISH.test(text)) {
         return { text, source: 'llm' };
       }
       this.options.logger.warn(

@@ -413,6 +413,7 @@ const NO_HELLO_STRIKE_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
 const noHello = new NoHelloGuard({
   config,
   messages,
+  judge: messages,
   logger,
   resolveJid: (jid) => lidToPn.get(jid) ?? pnToLid.get(jid),
   ...(redisStore

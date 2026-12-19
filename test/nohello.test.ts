@@ -232,3 +232,86 @@ void test('NoHelloGuard mantem/reinicia timer em combo de cumprimentos e escala 
 
   assert.deepEqual(calls[1], { strikeCount: 2, greetingCount: 1 });
 });
+
+void test('NoHelloGuard hibrido usa juiz LLM para frases criativas, desconta tempo e cancela em race', async () => {
+  let currentTime = 1_000_000;
+  const scheduler = new ManualScheduler();
+  const sent: string[] = [];
+  const judged: string[] = [];
+
+  let releaseJudge!: (value: boolean | null) => void;
+  let pendingJudge: Promise<boolean | null> | null = null;
+
+  const guard = new NoHelloGuard({
+    config: makeConfig({ noHelloDelayMs: 45_000 }),
+    actions: {
+      async sendText(_jid, text) {
+        sent.push(text);
+      },
+    },
+    judge: {
+      async judgeDryGreeting(text) {
+        judged.push(text);
+        if (pendingJudge) {
+          return pendingJudge;
+        }
+        return text.includes('lembrando') || text.includes('negocio');
+      },
+    },
+    messages: {
+      async generateNoHelloReply() {
+        return { text: 'IA: fala logo.', source: 'llm' };
+      },
+    },
+    logger: silentLogger,
+    scheduler,
+    now: () => currentTime,
+  });
+
+  // 1) Fast-path local ("oi") nao chama o juiz LLM
+  const jid1 = '5521444444444@s.whatsapp.net';
+  assert.equal(guard.observeIncoming(jid1, 'oi', currentTime), true);
+  assert.equal(judged.length, 0);
+
+  // 2) Segunda mensagem no combo e julgada pelo LLM ("queria falar um negocio") -> mantem timer
+  guard.observeIncoming(jid1, 'queria falar um negocio com vc', currentTime + 5_000);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(judged.length, 1);
+  assert.equal(guard.hasPending(jid1), true);
+
+  // 3) Frase criativa em chat novo ("tava lembrando de voce") -> juiz retorna SIM apos 10s,
+  //    agenda apenas os 35s restantes!
+  const jid2 = '5521555555555@s.whatsapp.net';
+  pendingJudge = new Promise<boolean | null>((resolve) => {
+    releaseJudge = resolve;
+  });
+  guard.observeIncoming(jid2, 'eita, tava lembrando de voce agora', currentTime);
+  currentTime += 10_000;
+  releaseJudge(true);
+  pendingJudge = null;
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.equal(guard.hasPending(jid2), true);
+  const scheduledTask = [...scheduler.tasks.values()].find((t) => t.ms === 35_000);
+  assert.ok(scheduledTask, 'deveria descontar os 10s gastos no juiz LLM e agendar 35s');
+
+  // 4) Race condition: se nos respondermos enquanto o juiz LLM decide, nao agenda!
+  const jid3 = '5521666666666@s.whatsapp.net';
+  pendingJudge = new Promise<boolean | null>((resolve) => {
+    releaseJudge = resolve;
+  });
+  guard.observeIncoming(jid3, 'tava lembrando de voce sumido', currentTime);
+  guard.observeOutgoing(jid3, currentTime + 2_000);
+  releaseJudge(true);
+  pendingJudge = null;
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.equal(guard.hasPending(jid3), false);
+
+  // 5) Resposta trivial de 1 palavra ("obrigado") nao chama o juiz LLM
+  const countBefore = judged.length;
+  guard.observeIncoming('5521777777777@s.whatsapp.net', 'obrigado', currentTime);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(judged.length, countBefore);
+  assert.equal(sent.length, 0);
+});

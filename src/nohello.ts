@@ -14,6 +14,10 @@ export interface NoHelloStrikeStore {
   increment(contactKey: string): Promise<number | null>;
 }
 
+export interface NoHelloJudge {
+  judgeDryGreeting(messageText: string): Promise<boolean | null>;
+}
+
 export interface NoHelloScheduler {
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
@@ -35,6 +39,7 @@ export interface NoHelloGuardOptions {
   actions: NoHelloActions;
   messages: NoHelloMessageGenerator;
   strikeStore?: NoHelloStrikeStore;
+  judge?: NoHelloJudge;
   logger: Logger;
   resolveJid?: (jid: string) => string | undefined;
   scheduler?: NoHelloScheduler;
@@ -48,6 +53,39 @@ const DEFAULT_SCHEDULER: NoHelloScheduler = {
 
 const MAX_DRY_GREETING_CHARS = 64;
 const MAX_DRY_GREETING_WORDS = 9;
+const MAX_LLM_JUDGE_CHARS = 140;
+const MAX_LLM_JUDGE_WORDS = 20;
+
+const TRIVIAL_NON_GREETING_WORDS = new Set([
+  'ok',
+  'sim',
+  'nao',
+  'blz',
+  'beleza',
+  'joia',
+  'suave',
+  'valeu',
+  'vlw',
+  'obrigado',
+  'obrigada',
+  'obg',
+  'show',
+  'top',
+  'fechado',
+  'combinado',
+  'tranquilo',
+  'entendi',
+  'ta',
+  'certo',
+  'perfeito',
+  'cheguei',
+  'kkk',
+  'kkkk',
+  'rs',
+  'rsrs',
+  'haha',
+  'hahaha',
+]);
 
 const OPENING_PATTERNS: readonly RegExp[] = [
   /^o+i+e*$/,
@@ -318,6 +356,28 @@ export function isDryGreeting(rawText: string): boolean {
   return matchedOpener;
 }
 
+export function isEligibleForLlmJudge(rawText: string): boolean {
+  if (typeof rawText !== 'string') {
+    return false;
+  }
+  const trimmed = rawText.trim();
+  if (!trimmed || trimmed.length > MAX_LLM_JUDGE_CHARS) {
+    return false;
+  }
+  const normalized = normalizeGreetingText(trimmed);
+  if (!normalized) {
+    return false;
+  }
+  const words = normalized.split(' ').filter(Boolean);
+  if (words.length === 0 || words.length > MAX_LLM_JUDGE_WORDS) {
+    return false;
+  }
+  if (words.length === 1 && TRIVIAL_NON_GREETING_WORDS.has(words[0]!)) {
+    return false;
+  }
+  return true;
+}
+
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -343,6 +403,7 @@ export class NoHelloGuard {
   private readonly lastActivityAt = new Map<string, number>();
   private readonly lastTriggeredAt = new Map<string, number>();
   private readonly strikesInMemory = new Map<string, number>();
+  private readonly chatVersion = new Map<string, number>();
   private stopped = false;
 
   constructor(private readonly options: NoHelloGuardOptions) {
@@ -387,16 +448,18 @@ export class NoHelloGuard {
       return;
     }
     const key = this.canonicalKey(normalized);
+    this.bumpVersion(key);
     this.cancelPending(key);
     this.lastActivityAt.set(key, atMs);
   }
 
   /**
    * Observa uma mensagem recebida (!fromMe) em chat 1x1.
-   * - Se houver timer pendente e chegar OUTRO cumprimento seco ("oi" + "tudo bem?"),
-   *   reinicia o timer (debounce) em vez de cancelar.
-   * - Se chegar mensagem com assunto real ou midia, cancela o timer pendente.
-   * - Se for cumprimento seco em chat inativo fora de cooldown, agenda o timer.
+   * Modo hibrido:
+   * - Fast-path local instantaneo via isDryGreeting(text).
+   * - Se ambiguo/criativo (curto) e houver juiz LLM configurado, consulta a LLM
+   *   em background com controle de versao (cancelado se chegar assunto ou resposta)
+   *   e desconta o tempo gasto no juiz do delay de espera.
    */
   observeIncoming(rawJid: string, text: string | undefined, atMs = this.now()): boolean {
     const normalized = normalizeIndividualJid(rawJid);
@@ -405,25 +468,17 @@ export class NoHelloGuard {
     }
 
     const key = this.canonicalKey(normalized);
+    const version = this.bumpVersion(key);
     const isDry = Boolean(text && isDryGreeting(text));
 
     const existing = this.pending.get(key);
     if (existing) {
       if (isDry) {
-        this.scheduler.clearTimeout(existing.handle);
-        const nextCount = existing.greetingCount + 1;
-        const handle = this.scheduler.setTimeout(() => {
-          void this.fire(key);
-        }, this.options.config.noHelloDelayMs);
-        this.pending.set(key, {
-          replyJid: rawJid,
-          handle,
-          greetingCount: nextCount,
-        });
+        this.schedulePending(key, rawJid, existing.greetingCount + 1, this.options.config.noHelloDelayMs);
         this.options.logger.debug(
           {
             jid: maskJid(normalized),
-            greetingCount: nextCount,
+            greetingCount: existing.greetingCount + 1,
             delayMs: this.options.config.noHelloDelayMs,
           },
           'Novo cumprimento seco em sequencia; reiniciando timer no-hello.',
@@ -431,7 +486,24 @@ export class NoHelloGuard {
         return true;
       }
 
-      // Mensagem com assunto real ou midia chegou: cancela o timer!
+      // Mensagem curta durante timer pendente: consulta juiz LLM para saber se
+      // ainda e enrolacao ou se ja trouxe o assunto real.
+      if (text && this.options.judge && isEligibleForLlmJudge(text)) {
+        const prevCount = existing.greetingCount;
+        this.cancelPending(key);
+        void this.judgeAndMaybeSchedule({
+          key,
+          normalized,
+          replyJid: rawJid,
+          text,
+          startedAt: atMs,
+          version,
+          nextGreetingCount: prevCount + 1,
+        });
+        return false;
+      }
+
+      // Mensagem longa ou midia chegou: assunto real, cancela o timer!
       this.cancelPending(key);
       this.lastActivityAt.set(key, atMs);
       return false;
@@ -442,11 +514,6 @@ export class NoHelloGuard {
       prevActivity === undefined ||
       this.options.config.noHelloIdleMs === 0 ||
       atMs - prevActivity >= this.options.config.noHelloIdleMs;
-
-    if (!isDry) {
-      this.lastActivityAt.set(key, atMs);
-      return false;
-    }
 
     if (!this.shouldMonitor(rawJid)) {
       this.lastActivityAt.set(key, atMs);
@@ -468,16 +535,30 @@ export class NoHelloGuard {
       return false;
     }
 
-    const handle = this.scheduler.setTimeout(() => {
-      void this.fire(key);
-    }, this.options.config.noHelloDelayMs);
+    if (isDry) {
+      this.schedulePending(key, rawJid, 1, this.options.config.noHelloDelayMs);
+      this.options.logger.debug(
+        { jid: maskJid(normalized), delayMs: this.options.config.noHelloDelayMs, detector: 'local' },
+        'Cumprimento seco detectado; aguardando assunto antes de responder.',
+      );
+      return true;
+    }
 
-    this.pending.set(key, { replyJid: rawJid, handle, greetingCount: 1 });
-    this.options.logger.debug(
-      { jid: maskJid(normalized), delayMs: this.options.config.noHelloDelayMs },
-      'Cumprimento seco detectado; aguardando assunto antes de responder.',
-    );
-    return true;
+    if (text && this.options.judge && isEligibleForLlmJudge(text)) {
+      void this.judgeAndMaybeSchedule({
+        key,
+        normalized,
+        replyJid: rawJid,
+        text,
+        startedAt: atMs,
+        version,
+        nextGreetingCount: 1,
+      });
+      return false;
+    }
+
+    this.lastActivityAt.set(key, atMs);
+    return false;
   }
 
   hasPending(rawJid: string): boolean {
@@ -493,6 +574,77 @@ export class NoHelloGuard {
     for (const key of [...this.pending.keys()]) {
       this.cancelPending(key);
     }
+  }
+
+  private bumpVersion(key: string): number {
+    const next = (this.chatVersion.get(key) ?? 0) + 1;
+    this.chatVersion.set(key, next);
+    return next;
+  }
+
+  private schedulePending(
+    key: string,
+    replyJid: string,
+    greetingCount: number,
+    delayMs: number,
+  ): void {
+    this.cancelPending(key);
+    const handle = this.scheduler.setTimeout(() => {
+      void this.fire(key);
+    }, delayMs);
+    this.pending.set(key, { replyJid, handle, greetingCount });
+  }
+
+  private async judgeAndMaybeSchedule(params: {
+    key: string;
+    normalized: string;
+    replyJid: string;
+    text: string;
+    startedAt: number;
+    version: number;
+    nextGreetingCount: number;
+  }): Promise<void> {
+    let decision: boolean | null = null;
+    try {
+      decision = await this.options.judge!.judgeDryGreeting(params.text);
+    } catch {
+      decision = null;
+    }
+
+    if (this.stopped || this.chatVersion.get(params.key) !== params.version) {
+      return;
+    }
+
+    if (decision !== true) {
+      this.lastActivityAt.set(params.key, params.startedAt);
+      return;
+    }
+
+    const elapsedMs = Math.max(0, this.now() - params.startedAt);
+    const remainingMs = Math.max(0, this.options.config.noHelloDelayMs - elapsedMs);
+
+    this.options.logger.debug(
+      {
+        jid: maskJid(params.normalized),
+        greetingCount: params.nextGreetingCount,
+        elapsedMs,
+        remainingMs,
+        detector: 'llm',
+      },
+      'Cumprimento seco detectado pelo juiz LLM; aguardando assunto antes de responder.',
+    );
+
+    if (remainingMs === 0) {
+      this.pending.set(params.key, {
+        replyJid: params.replyJid,
+        handle: null,
+        greetingCount: params.nextGreetingCount,
+      });
+      await this.fire(params.key);
+      return;
+    }
+
+    this.schedulePending(params.key, params.replyJid, params.nextGreetingCount, remainingMs);
   }
 
   private cancelPending(key: string): void {

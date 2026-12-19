@@ -11,6 +11,7 @@ import {
   MessageGenerator,
   countWords,
   hasAiIdentity,
+  parseYesNoDecision,
   sanitizeAudioSummary,
   sanitizeDeletedHeader,
   sanitizeMessage,
@@ -263,4 +264,35 @@ void test('generateCallRejection e generateNoHelloReply usam LLM e caem nos pool
   const noHelloRepeatFb = await offline.generateNoHelloReply(2, 3);
   assert.equal(noHelloRepeatFb.source, 'fallback');
   assert.equal(noHelloRepeatFb.text, FALLBACK_NO_HELLO_REPEAT_MESSAGES[0]);
+});
+
+void test('parseYesNoDecision e judgeDryGreeting classificam SIM/NAO e degradam para null em falha', async () => {
+  assert.equal(parseYesNoDecision('SIM'), true);
+  assert.equal(parseYesNoDecision('sim.'), true);
+  assert.equal(parseYesNoDecision('NÃO'), false);
+  assert.equal(parseYesNoDecision('nao'), false);
+  assert.equal(parseYesNoDecision('talvez'), null);
+
+  const yesGen = new MessageGenerator({
+    model: 'test',
+    logger,
+    complete: async () => 'SIM',
+  });
+  assert.equal(await yesGen.judgeDryGreeting('fala seu sumido, tava lembrando de vc'), true);
+
+  const noGen = new MessageGenerator({
+    model: 'test',
+    logger,
+    complete: async () => 'NAO',
+  });
+  assert.equal(await noGen.judgeDryGreeting('mandei o comprovante por email'), false);
+
+  const offline = new MessageGenerator({
+    model: 'test',
+    logger,
+    complete: async () => {
+      throw new Error('timeout');
+    },
+  });
+  assert.equal(await offline.judgeDryGreeting('oi sumido'), null);
 });

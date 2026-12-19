@@ -60,6 +60,13 @@ export const SYSTEM_PROMPT_NO_HELLO_REPEAT = [
   'Regras: entre 10 e 24 palavras; use apenas português brasileiro, sem nenhum termo em inglês; sem emojis e sem markdown; termine com ponto final.',
 ].join(' ');
 
+export const SYSTEM_PROMPT_NO_HELLO_JUDGE = [
+  'Você classifica mensagens curtas recebidas no WhatsApp em português brasileiro.',
+  'Responda APENAS "SIM" ou "NAO" (sem pontuação extra nem explicação).',
+  'Responda "SIM" se a mensagem for APENAS cumprimento, saudação, elogio/apelido solto ou enrolação sem assunto concreto (ex: "oi", "bom dia príncipe", "fala seu sumido tudo na paz?", "tá ocupado?", "posso te incomodar rapidinho?", "queria falar contigo", "oi amor saudades").',
+  'Responda "NAO" se a mensagem já trouxer um assunto, pedido, pergunta específica, informação concreta ou resposta curta de confirmação (ex: "beleza", "ok", "obrigado", "cheguei", "sim", "fechado", "mandei o pix").',
+].join(' ');
+
 export const SYSTEM_PROMPT_AUDIO_SUMMARY = [
   'Você resume transcrições de áudios do WhatsApp em português brasileiro.',
   'Objetivo: entregar um resumo direto e fiel em 2 a 4 tópicos curtos começando com "• ".',
@@ -129,6 +136,28 @@ const AI_IDENTITY_PATTERN =
 
 export function hasAiIdentity(text: string): boolean {
   return AI_IDENTITY_PATTERN.test(text);
+}
+
+export function parseYesNoDecision(raw: string): boolean | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const normalized = raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toUpperCase();
+  const firstWord = normalized.split(/[\s.,!?;:"'()\[\]]+/).find(Boolean);
+  if (!firstWord) {
+    return null;
+  }
+  if (firstWord === 'SIM' || firstWord === 'YES' || firstWord === 'TRUE') {
+    return true;
+  }
+  if (firstWord === 'NAO' || firstWord === 'NO' || firstWord === 'FALSE') {
+    return false;
+  }
+  return null;
 }
 
 export interface CompletionRequest {
@@ -496,6 +525,34 @@ export class MessageGenerator {
     }
 
     return { text: pickFallbackNoHelloMessage(strikeCount, this.pick), source: 'fallback' };
+  }
+
+  async judgeDryGreeting(messageText: string): Promise<boolean | null> {
+    if (!this.complete) {
+      return null;
+    }
+
+    const trimmed = messageText.trim();
+    if (!trimmed) {
+      return null;
+    }
+
+    try {
+      const raw = await this.complete({
+        model: this.options.model,
+        systemPrompt: SYSTEM_PROMPT_NO_HELLO_JUDGE,
+        userPrompt: `Mensagem: "${trimmed.slice(0, 200)}"`,
+        maxTokens: 10,
+        temperature: 0,
+      });
+      return parseYesNoDecision(raw);
+    } catch (error) {
+      this.options.logger.debug(
+        { err: describeError(error) },
+        'Falha ao consultar LLM juiz no-hello; seguindo com detector local.',
+      );
+      return null;
+    }
   }
 
   async summarizeAudio(transcript: string): Promise<string | null> {

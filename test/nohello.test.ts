@@ -66,6 +66,10 @@ void test('isDryGreeting detecta cumprimentos secos e ignora mensagens com assun
     'oi sumido',
     'bom dia, tudo certo?',
     'preciso conversar',
+    'Bom diaaaa príncipeeeeee!!!',
+    'Bom diaa lindão!!',
+    'Oii meu anjo, tudo bem?',
+    'Boa noiteee gatinho',
   ]) {
     assert.equal(isDryGreeting(dry), true, `deveria detectar "${dry}"`);
   }

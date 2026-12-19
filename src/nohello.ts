@@ -172,25 +172,62 @@ const SECONDARY_FILLER_TOKENS = new Set([
   'mana',
   'cara',
   'irmao',
+  'irma',
   'bro',
   'brother',
   'parceiro',
   'parceira',
+  'parca',
   'chefe',
+  'chefia',
+  'patrao',
+  'patroa',
+  'consagrado',
+  'doutor',
+  'mestre',
   'querido',
   'querida',
+  'queridao',
   'moco',
   'moca',
   'rapaz',
   'fera',
   'lindo',
   'linda',
+  'lindao',
+  'lindona',
   'gato',
   'gata',
+  'gatao',
+  'gatinho',
+  'gatinha',
+  'principe',
+  'princesa',
+  'rei',
+  'rainha',
+  'anjo',
+  'anjinho',
+  'fofo',
+  'fofa',
+  'fofinho',
+  'fofinha',
   'amor',
+  'amorzinho',
   'vida',
   'bb',
   'bebe',
+  'nenem',
+  'nene',
+  'mozao',
+  'mo',
+  'benzinho',
+  'coracao',
+  'paixao',
+  'xuxu',
+  'chuchu',
+  'delicia',
+  'gostoso',
+  'gostosa',
   'nego',
   'nega',
   'meu',
@@ -198,10 +235,22 @@ const SECONDARY_FILLER_TOKENS = new Set([
   'bom',
   'bem',
   'pfv',
+  'pedro',
+  'pedrinho',
+  'pedrao',
+  'mol',
 ]);
 
+function collapseTokenRepeats(token: string): string {
+  // Colapsa 3+ letras repetidas ("diaaaa" -> "dia", "principeeeee" -> "principe")
+  // e vogais duplas no final da palavra ("oii" -> "oi", "diaa" -> "dia", "boaa" -> "boa").
+  return token
+    .replace(/(.)\1{2,}/g, '$1')
+    .replace(/([aeiou])\1+$/g, '$1');
+}
+
 function normalizeGreetingText(raw: string): string {
-  return raw
+  const cleaned = raw
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/\p{Extended_Pictographic}/gu, ' ')
@@ -209,10 +258,15 @@ function normalizeGreetingText(raw: string): string {
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-}
 
-function collapseRepeats(token: string): string {
-  return token.replace(/(.)\1{2,}/g, '$1');
+  if (!cleaned) {
+    return '';
+  }
+
+  return cleaned
+    .split(' ')
+    .map(collapseTokenRepeats)
+    .join(' ');
 }
 
 /**
@@ -249,8 +303,7 @@ export function isDryGreeting(rawText: string): boolean {
   }
 
   const leftoverTokens = remaining ? remaining.split(' ').filter(Boolean) : [];
-  for (const rawToken of leftoverTokens) {
-    const token = collapseRepeats(rawToken);
+  for (const token of leftoverTokens) {
     if (OPENING_PATTERNS.some((pattern) => pattern.test(token))) {
       matchedOpener = true;
       continue;

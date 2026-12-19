@@ -32,6 +32,19 @@ const DEFAULT_ANTI_DELETE_MAX_MEDIA_MB = 15;
 const DEFAULT_ANTI_DELETE_MAX_MESSAGES = 2_000;
 const DEFAULT_REDIS_KEY_PREFIX = 'cansei:antidelete:';
 const DEFAULT_REDIS_TIMEOUT_MS = 2_000;
+const DEFAULT_WHISPER_ENABLED = false;
+const DEFAULT_WHISPER_BASE_URL = 'http://whisper.whisper.svc:8000';
+const DEFAULT_WHISPER_MODEL = 'deepdml/faster-whisper-large-v3-turbo-ct2';
+const DEFAULT_WHISPER_LANGUAGE = 'pt';
+const DEFAULT_WHISPER_TIMEOUT_MS = 180_000;
+const DEFAULT_WHISPER_MAX_AUDIO_MB = 25;
+const DEFAULT_WHISPER_MAX_QUEUE_SIZE = 50;
+const DEFAULT_WHISPER_TRIGGER_EMOJIS = '👂,📝';
+const DEFAULT_WHISPER_PROGRESS_REACTION = '⏳';
+const DEFAULT_WHISPER_SUMMARY_MIN_SECONDS = 60;
+const DEFAULT_WHISPER_SUMMARY_MIN_CHARS = 450;
+const DEFAULT_ANTI_EDIT_ENABLED = true;
+const DEFAULT_VIEW_ONCE_AUTO_REPLY_ENABLED = true;
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -58,6 +71,8 @@ export interface AppConfig {
   telegramBotToken?: string;
   telegramChatId?: string;
   antiDeleteEnabled: boolean;
+  antiEditEnabled: boolean;
+  viewOnceAutoReplyEnabled: boolean;
   antiDeleteAllowedJids: ReadonlySet<string>;
   antiDeleteExcludedJids: ReadonlySet<string>;
   antiDeleteAllowAll: boolean;
@@ -68,6 +83,21 @@ export interface AppConfig {
   redisUrl?: string;
   redisKeyPrefix: string;
   redisTimeoutMs: number;
+  whisperEnabled: boolean;
+  whisperBaseUrl: string;
+  whisperModel: string;
+  whisperLanguage?: string;
+  whisperApiKey?: string;
+  whisperTimeoutMs: number;
+  whisperMaxAudioBytes: number;
+  whisperMaxQueueSize: number;
+  whisperTriggerEmojis: ReadonlySet<string>;
+  whisperProgressReaction?: string;
+  whisperSummaryMinSeconds: number;
+  whisperSummaryMinChars: number;
+  whisperAllowedJids: ReadonlySet<string>;
+  whisperExcludedJids: ReadonlySet<string>;
+  whisperAllowAll: boolean;
   logLevel: string;
   authDir: string;
   dataDir: string;
@@ -128,6 +158,96 @@ export function normalizeIndividualJid(input: string): string | null {
   }
 
   return `${digits}@s.whatsapp.net`;
+}
+
+/**
+ * Normaliza um JID individual ou de grupo ("<id>@g.us").
+ * Rejeita broadcasts, status, newsletters e entradas invalidas.
+ */
+export function normalizeChatJid(input: string): string | null {
+  if (typeof input !== 'string') {
+    return null;
+  }
+
+  const trimmed = input.trim().toLowerCase();
+  if (!trimmed) {
+    return null;
+  }
+
+  if (trimmed.endsWith('@g.us')) {
+    const localPart = trimmed.slice(0, -'@g.us'.length);
+    if (!/^[0-9-]+$/.test(localPart) || localPart.length < 5) {
+      return null;
+    }
+    return `${localPart}@g.us`;
+  }
+
+  return normalizeIndividualJid(trimmed);
+}
+
+export function parseChatJidList(raw: string | undefined, varName = 'JIDS'): ReadonlySet<string> {
+  if (!raw || !raw.trim()) {
+    return new Set<string>();
+  }
+
+  const entries = raw
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+
+  const jids = new Set<string>();
+  for (const entry of entries) {
+    const jid = normalizeChatJid(entry);
+    if (!jid) {
+      throw new ConfigError(
+        `${varName} contem uma entrada invalida: "${entry}". Use contatos individuais ou grupos (@g.us).`,
+      );
+    }
+    jids.add(jid);
+  }
+
+  return jids;
+}
+
+export function parseAllowedChatJids(
+  raw: string | undefined,
+  varName = 'WHISPER_ALLOWED_JIDS',
+  hasExcluded = false,
+): ReadonlySet<string> {
+  const trimmed = raw?.trim();
+
+  if (trimmed === '*') {
+    return new Set(['*']);
+  }
+
+  if (!trimmed) {
+    if (hasExcluded) {
+      return new Set(['*']);
+    }
+    return new Set(['*']);
+  }
+
+  const entries = trimmed
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+
+  const jids = new Set<string>();
+  for (const entry of entries) {
+    if (entry === '*') {
+      jids.add('*');
+      continue;
+    }
+    const jid = normalizeChatJid(entry);
+    if (!jid) {
+      throw new ConfigError(
+        `${varName} contem uma entrada invalida: "${entry}". Use contatos individuais, grupos (@g.us) ou "*".`,
+      );
+    }
+    jids.add(jid);
+  }
+
+  return jids;
 }
 
 export function parseJidList(raw: string | undefined, varName = 'JIDS'): ReadonlySet<string> {
@@ -431,6 +551,12 @@ export function buildConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const telegramChatId = readString(env, 'TELEGRAM_CHAT_ID');
 
   const antiDeleteEnabled = readBoolean(env, 'ANTI_DELETE_ENABLED', DEFAULT_ANTI_DELETE_ENABLED);
+  const antiEditEnabled = readBoolean(env, 'ANTI_EDIT_ENABLED', DEFAULT_ANTI_EDIT_ENABLED);
+  const viewOnceAutoReplyEnabled = readBoolean(
+    env,
+    'VIEW_ONCE_AUTO_REPLY_ENABLED',
+    DEFAULT_VIEW_ONCE_AUTO_REPLY_ENABLED,
+  );
   const antiDeleteExcludedJids = parseJidList(
     env.ANTI_DELETE_EXCLUDED_JIDS,
     'ANTI_DELETE_EXCLUDED_JIDS',
@@ -472,6 +598,74 @@ export function buildConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     max: 30_000,
   });
 
+  const whisperEnabled = readBoolean(env, 'WHISPER_ENABLED', DEFAULT_WHISPER_ENABLED);
+  const whisperBaseUrl = readUrl(env, 'WHISPER_BASE_URL', DEFAULT_WHISPER_BASE_URL);
+  const whisperModel = readString(env, 'WHISPER_MODEL') ?? DEFAULT_WHISPER_MODEL;
+  const whisperLanguageRaw = readString(env, 'WHISPER_LANGUAGE');
+  const whisperLanguage =
+    whisperLanguageRaw === undefined
+      ? DEFAULT_WHISPER_LANGUAGE
+      : whisperLanguageRaw.toLowerCase() === 'auto'
+        ? undefined
+        : whisperLanguageRaw;
+  const whisperApiKey = readString(env, 'WHISPER_API_KEY');
+  const whisperTimeoutMs = readInteger(env, 'WHISPER_TIMEOUT_MS', DEFAULT_WHISPER_TIMEOUT_MS, {
+    min: 1_000,
+    max: 1_800_000,
+  });
+  const whisperMaxAudioMb = readInteger(
+    env,
+    'WHISPER_MAX_AUDIO_MB',
+    DEFAULT_WHISPER_MAX_AUDIO_MB,
+    { min: 1, max: 100 },
+  );
+  const whisperMaxQueueSize = readInteger(
+    env,
+    'WHISPER_MAX_QUEUE_SIZE',
+    DEFAULT_WHISPER_MAX_QUEUE_SIZE,
+    { min: 1, max: 1_000 },
+  );
+  const whisperTriggerRaw =
+    env.WHISPER_TRIGGER_EMOJIS !== undefined
+      ? env.WHISPER_TRIGGER_EMOJIS
+      : DEFAULT_WHISPER_TRIGGER_EMOJIS;
+  const whisperTriggerEmojis = new Set(
+    whisperTriggerRaw
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0 && entry.toLowerCase() !== 'none'),
+  );
+  const whisperProgressRaw =
+    env.WHISPER_PROGRESS_REACTION !== undefined
+      ? env.WHISPER_PROGRESS_REACTION.trim()
+      : DEFAULT_WHISPER_PROGRESS_REACTION;
+  const whisperProgressReaction =
+    whisperProgressRaw.length > 0 && whisperProgressRaw.toLowerCase() !== 'none'
+      ? whisperProgressRaw
+      : undefined;
+  const whisperSummaryMinSeconds = readInteger(
+    env,
+    'WHISPER_SUMMARY_MIN_SECONDS',
+    DEFAULT_WHISPER_SUMMARY_MIN_SECONDS,
+    { min: 0, max: 3_600 },
+  );
+  const whisperSummaryMinChars = readInteger(
+    env,
+    'WHISPER_SUMMARY_MIN_CHARS',
+    DEFAULT_WHISPER_SUMMARY_MIN_CHARS,
+    { min: 0, max: 50_000 },
+  );
+  const whisperExcludedJids = parseChatJidList(
+    env.WHISPER_EXCLUDED_JIDS,
+    'WHISPER_EXCLUDED_JIDS',
+  );
+  const whisperAllowedJids = parseAllowedChatJids(
+    readString(env, 'WHISPER_ALLOWED_JIDS') ?? '*',
+    'WHISPER_ALLOWED_JIDS',
+    whisperExcludedJids.size > 0,
+  );
+  const whisperAllowAll = whisperAllowedJids.has('*');
+
   if (antiDeleteMaxMediaMb > antiDeleteMaxCacheMb) {
     throw new ConfigError(
       `ANTI_DELETE_MAX_MEDIA_MB (${antiDeleteMaxMediaMb}) nao pode ser maior que ANTI_DELETE_MAX_CACHE_MB (${antiDeleteMaxCacheMb}).`,
@@ -496,6 +690,8 @@ export function buildConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ...(telegramBotToken ? { telegramBotToken } : {}),
     ...(telegramChatId ? { telegramChatId } : {}),
     antiDeleteEnabled,
+    antiEditEnabled,
+    viewOnceAutoReplyEnabled,
     antiDeleteAllowedJids,
     antiDeleteExcludedJids,
     antiDeleteAllowAll,
@@ -506,6 +702,21 @@ export function buildConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ...(redisUrl ? { redisUrl } : {}),
     redisKeyPrefix,
     redisTimeoutMs,
+    whisperEnabled,
+    whisperBaseUrl,
+    whisperModel,
+    ...(whisperLanguage ? { whisperLanguage } : {}),
+    ...(whisperApiKey ? { whisperApiKey } : {}),
+    whisperTimeoutMs,
+    whisperMaxAudioBytes: whisperMaxAudioMb * 1024 * 1024,
+    whisperMaxQueueSize,
+    whisperTriggerEmojis,
+    ...(whisperProgressReaction ? { whisperProgressReaction } : {}),
+    whisperSummaryMinSeconds,
+    whisperSummaryMinChars,
+    whisperAllowedJids,
+    whisperExcludedJids,
+    whisperAllowAll,
     logLevel,
     authDir,
     dataDir,

@@ -320,3 +320,72 @@ void test('buildConfig valida REDIS_URL, REDIS_KEY_PREFIX e REDIS_TIMEOUT_MS', (
     /REDIS_URL deve usar redis:\/\/ ou rediss:\/\//,
   );
 });
+
+void test('buildConfig valida variaveis do Whisper (contatos e grupos)', () => {
+  const defaults = buildConfig(env({ ALLOWED_JIDS: '*' }));
+  assert.equal(defaults.whisperEnabled, false);
+  assert.equal(defaults.whisperBaseUrl, 'http://whisper.whisper.svc:8000');
+  assert.equal(defaults.whisperModel, 'deepdml/faster-whisper-large-v3-turbo-ct2');
+  assert.equal(defaults.whisperLanguage, 'pt');
+  assert.equal(defaults.whisperTimeoutMs, 180_000);
+  assert.equal(defaults.whisperMaxAudioBytes, 25 * 1024 * 1024);
+  assert.equal(defaults.whisperMaxQueueSize, 50);
+  assert.equal(defaults.whisperAllowAll, true);
+
+  const custom = buildConfig(
+    env({
+      ALLOWED_JIDS: '*',
+      WHISPER_ENABLED: 'true',
+      WHISPER_BASE_URL: 'http://whisper.local:8000/',
+      WHISPER_MODEL: 'Systran/faster-whisper-large-v3',
+      WHISPER_LANGUAGE: 'auto',
+      WHISPER_TIMEOUT_MS: '120000',
+      WHISPER_MAX_AUDIO_MB: '10',
+      WHISPER_MAX_QUEUE_SIZE: '20',
+      WHISPER_ALLOWED_JIDS: '5521999999999,120363111111111@g.us',
+      WHISPER_EXCLUDED_JIDS: '120363999999999@g.us',
+    }),
+  );
+  assert.equal(custom.whisperEnabled, true);
+  assert.equal(custom.whisperBaseUrl, 'http://whisper.local:8000');
+  assert.equal(custom.whisperModel, 'Systran/faster-whisper-large-v3');
+  assert.equal(custom.whisperLanguage, undefined);
+  assert.equal(custom.whisperTimeoutMs, 120_000);
+  assert.equal(custom.whisperMaxAudioBytes, 10 * 1024 * 1024);
+  assert.equal(custom.whisperMaxQueueSize, 20);
+  assert.equal(custom.whisperAllowAll, false);
+  assert.equal(custom.whisperAllowedJids.has('5521999999999@s.whatsapp.net'), true);
+  assert.equal(custom.whisperAllowedJids.has('120363111111111@g.us'), true);
+  assert.equal(custom.whisperExcludedJids.has('120363999999999@g.us'), true);
+
+  assert.throws(
+    () => buildConfig(env({ ALLOWED_JIDS: '*', WHISPER_ALLOWED_JIDS: 'status@broadcast' })),
+    /WHISPER_ALLOWED_JIDS contem uma entrada invalida/,
+  );
+
+  // Novas opcoes: anti-edit, viewOnce, gatilhos, progresso e resumo
+  assert.equal(defaults.antiEditEnabled, true);
+  assert.equal(defaults.viewOnceAutoReplyEnabled, true);
+  assert.deepEqual([...defaults.whisperTriggerEmojis], ['👂', '📝']);
+  assert.equal(defaults.whisperProgressReaction, '⏳');
+  assert.equal(defaults.whisperSummaryMinSeconds, 60);
+  assert.equal(defaults.whisperSummaryMinChars, 450);
+
+  const customExtras = buildConfig(
+    env({
+      ALLOWED_JIDS: '*',
+      ANTI_EDIT_ENABLED: 'false',
+      VIEW_ONCE_AUTO_REPLY_ENABLED: 'false',
+      WHISPER_TRIGGER_EMOJIS: '🎧, 🗣️',
+      WHISPER_PROGRESS_REACTION: 'none',
+      WHISPER_SUMMARY_MIN_SECONDS: '90',
+      WHISPER_SUMMARY_MIN_CHARS: '600',
+    }),
+  );
+  assert.equal(customExtras.antiEditEnabled, false);
+  assert.equal(customExtras.viewOnceAutoReplyEnabled, false);
+  assert.deepEqual([...customExtras.whisperTriggerEmojis], ['🎧', '🗣️']);
+  assert.equal(customExtras.whisperProgressReaction, undefined);
+  assert.equal(customExtras.whisperSummaryMinSeconds, 90);
+  assert.equal(customExtras.whisperSummaryMinChars, 600);
+});

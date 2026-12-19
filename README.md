@@ -100,6 +100,8 @@ OPENAI_MAX_TOKENS=60
 TELEGRAM_BOT_TOKEN=
 TELEGRAM_CHAT_ID=
 ANTI_DELETE_ENABLED=true
+ANTI_EDIT_ENABLED=true
+VIEW_ONCE_AUTO_REPLY_ENABLED=true
 ANTI_DELETE_ALLOWED_JIDS=*
 ANTI_DELETE_EXCLUDED_JIDS=
 ANTI_DELETE_TTL_HOURS=48
@@ -109,6 +111,20 @@ ANTI_DELETE_MAX_MESSAGES=2000
 REDIS_URL=redis://godis.godis.svc:6379
 REDIS_KEY_PREFIX=cansei:antidelete:
 REDIS_TIMEOUT_MS=2000
+WHISPER_ENABLED=false
+WHISPER_BASE_URL=http://whisper.whisper.svc:8000
+WHISPER_MODEL=deepdml/faster-whisper-large-v3-turbo-ct2
+WHISPER_LANGUAGE=pt
+WHISPER_API_KEY=
+WHISPER_TIMEOUT_MS=180000
+WHISPER_MAX_AUDIO_MB=25
+WHISPER_MAX_QUEUE_SIZE=50
+WHISPER_TRIGGER_EMOJIS=👂,📝
+WHISPER_PROGRESS_REACTION=⏳
+WHISPER_SUMMARY_MIN_SECONDS=60
+WHISPER_SUMMARY_MIN_CHARS=450
+WHISPER_ALLOWED_JIDS=*
+WHISPER_EXCLUDED_JIDS=
 LOG_LEVEL=info
 ```
 
@@ -130,6 +146,8 @@ LOG_LEVEL=info
 | `TELEGRAM_BOT_TOKEN` | Não | - | Token do bot do Telegram para notificações de auditoria. |
 | `TELEGRAM_CHAT_ID` | Não | - | Chat ID de destino das notificações no Telegram. |
 | `ANTI_DELETE_ENABLED` | Não | `true` | Ativa ou desativa o reenvio de mensagens apagadas em conversas 1-a-1. |
+| `ANTI_EDIT_ENABLED` | Não | `true` | Ativa o anti-edição: notifica no Telegram o texto original vs. editado (em chats 1-a-1 e grupos) quando uma mensagem em cache é editada. |
+| `VIEW_ONCE_AUTO_REPLY_ENABLED` | Não | `true` | Quando uma mídia de visualização única é recebida em chat 1-a-1, responde automaticamente com texto robótico (via LLM ou pool fallback) informando que o usuário não recebe esse tipo de mídia, sem tocar na mídia. |
 | `ANTI_DELETE_ALLOWED_JIDS` | Não | `*` | `*` para todos os contatos individuais ou lista separada por vírgula (independente de `ALLOWED_JIDS`). |
 | `ANTI_DELETE_EXCLUDED_JIDS` | Não | - | Lista opcional de contatos isentos do anti-delete. |
 | `ANTI_DELETE_TTL_HOURS` | Não | `48` | Tempo (em horas) que cada mensagem permanece no cache em memória. |
@@ -139,6 +157,20 @@ LOG_LEVEL=info
 | `REDIS_URL` | Não | - | URL Redis/Godis (`redis://` ou `rediss://`) usada como storage principal do cache anti-delete; se omitida ou offline, faz fallback automático para RAM. |
 | `REDIS_KEY_PREFIX` | Não | `cansei:antidelete:` | Prefixo das chaves gravadas no Redis/Godis. |
 | `REDIS_TIMEOUT_MS` | Não | `2000` | Timeout (em ms) de conexão/comando no Redis/Godis antes de degradar para RAM. |
+| `WHISPER_ENABLED` | Não | `false` | Ativa a transcrição automática de áudios recebidos em conversas individuais e grupos, respondendo em reply com o texto puro. |
+| `WHISPER_BASE_URL` | Não | `http://whisper.whisper.svc:8000` | URL base da API OpenAI-compatible do Whisper (`/v1/audio/transcriptions`). |
+| `WHISPER_MODEL` | Não | `deepdml/faster-whisper-large-v3-turbo-ct2` | Modelo enviado no campo `model` para a API do Whisper. |
+| `WHISPER_LANGUAGE` | Não | `pt` | Idioma passado para o Whisper (use `auto` para detecção automática). |
+| `WHISPER_API_KEY` | Não | - | Token opcional enviado como `Authorization: Bearer` na chamada ao Whisper. |
+| `WHISPER_TIMEOUT_MS` | Não | `180000` | Timeout (em ms) de cada transcrição na API do Whisper. |
+| `WHISPER_MAX_AUDIO_MB` | Não | `25` | Tamanho máximo (em MB) do áudio aceito para transcrição. |
+| `WHISPER_MAX_QUEUE_SIZE` | Não | `50` | Limite máximo de áudios pendentes na fila FIFO interna (concorrência `1`). |
+| `WHISPER_TRIGGER_EMOJIS` | Não | `👂,📝` | Emojis que, quando reagidos por você em um áudio, disparam transcrição sob demanda (ignorando cooldown/deduplicação). Use `none` para desativar. |
+| `WHISPER_PROGRESS_REACTION` | Não | `⏳` | Reação enviada no áudio enquanto está sendo transcrito e removida ao concluir. Use `none` para desativar. |
+| `WHISPER_SUMMARY_MIN_SECONDS` | Não | `60` | Duração mínima (em segundos) para resumir o áudio em tópicos via LLM em vez de mandar o texto inteiro (`0` desativa por duração). |
+| `WHISPER_SUMMARY_MIN_CHARS` | Não | `450` | Tamanho mínimo (em caracteres) da transcrição para resumir via LLM caso a duração não atinja o limite (`0` desativa por caracteres). |
+| `WHISPER_ALLOWED_JIDS` | Não | `*` | `*` para todos os chats individuais e grupos, ou lista separada por vírgula (aceita `@g.us`). |
+| `WHISPER_EXCLUDED_JIDS` | Não | - | Lista opcional de contatos ou grupos (`@g.us`) ignorados na transcrição. |
 | `LOG_LEVEL` | Não | `info` | Nível de log: `fatal`, `error`, `warn`, `info`, `debug`, `trace` ou `silent`. |
 | `AUTH_DIR` | Não | `auth` | Diretório onde a sessão do Baileys é persistida. |
 | `DATA_DIR` | Não | `data` | Diretório onde `state.json` e `audit.jsonl` são armazenados. |

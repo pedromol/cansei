@@ -9,6 +9,13 @@ export interface TelegramNotifierOptions {
   resolveJid?: (jid: string) => string | undefined;
 }
 
+export function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 export function formatPhoneFromJid(jid: string): string {
   const isLid = jid.endsWith('@lid');
   const local = jid.split('@')[0] ?? '';

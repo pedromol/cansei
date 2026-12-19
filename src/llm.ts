@@ -28,6 +28,23 @@ export const SYSTEM_PROMPT_DELETED = [
   'Regras: máximo 18 palavras; tom educado, transparente e direto; sem sarcasmo, sem acusação direta e sem markdown; termine com dois-pontos (:).',
 ].join(' ');
 
+export const SYSTEM_PROMPT_VIEW_ONCE = [
+  'Escreva uma única frase curta em português brasileiro, com tom propositalmente robótico e automatizado.',
+  'Identifique-se explicitamente como uma inteligência artificial / sistema automatizado gerenciando este WhatsApp.',
+  'Contexto: o contato enviou uma mídia de visualização única (view once).',
+  'Objetivo: informar de forma fria e mecânica que este usuário não recebe esse tipo de mídia.',
+  'Regras: máximo 24 palavras; tom bem robótico e impessoal; sem emojis, sem sarcasmo, sem markdown; termine com ponto final.',
+].join(' ');
+
+export const SYSTEM_PROMPT_AUDIO_SUMMARY = [
+  'Você resume transcrições de áudios do WhatsApp em português brasileiro.',
+  'Objetivo: entregar um resumo direto e fiel em 2 a 4 tópicos curtos começando com "• ".',
+  'Regras: preserve nomes, datas, valores, perguntas e pedidos importantes; não invente informações; não escreva introdução nem conclusão (sem "Aqui está o resumo:"); sem blocos de código.',
+].join(' ');
+
+const MAX_AUDIO_SUMMARY_CHARS = 1_500;
+const FORBIDDEN_SUMMARY_LEAK = /api[ _-]?key|credits?|quota|pollinations|balance/i;
+
 export const SYSTEM_PROMPT = SYSTEM_PROMPT_WARNING;
 
 export const FALLBACK_WARNING_MESSAGES: readonly string[] = [
@@ -48,6 +65,13 @@ export const FALLBACK_DELETED_TEMPLATES: readonly ((itemLabel: string) => string
   (itemLabel) => `Registro automático da IA: ${itemLabel} antes de apagar:`,
 ];
 
+export const FALLBACK_VIEW_ONCE_MESSAGES: readonly string[] = [
+  'Sistema automatizado de IA: mídia de visualização única detectada e ignorada, pois este usuário não recebe esse tipo de arquivo.',
+  'Resposta automática da inteligência artificial: este usuário não recebe nem processa mídias de visualização única.',
+  'Aviso do assistente de IA: protocolo de visualização única não suportado; este usuário não recebe esse tipo de mídia.',
+  'Mensagem gerada por inteligência artificial: mídias de visualização única são descartadas automaticamente e não são recebidas por este usuário.',
+];
+
 export const FALLBACK_MESSAGES: readonly string[] = FALLBACK_WARNING_MESSAGES;
 
 const FORBIDDEN_CONTENT =
@@ -59,6 +83,8 @@ export interface CompletionRequest {
   model: string;
   systemPrompt: string;
   userPrompt: string;
+  maxTokens?: number;
+  temperature?: number;
 }
 
 export type CompletionFactory = (request: CompletionRequest) => Promise<string>;
@@ -144,6 +170,41 @@ export function sanitizeDeletedHeader(raw: string): string | null {
   return cleaned.endsWith(':') ? cleaned : `${cleaned}:`;
 }
 
+export function sanitizeAudioSummary(raw: string): string | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+
+  const lines = raw
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !/^```/.test(line));
+
+  if (lines.length === 0) {
+    return null;
+  }
+
+  // Remove eventual linha de introducao ("Aqui esta o resumo:", "Resumo:", "TL;DR:")
+  if (
+    lines.length > 1 &&
+    /^(?:aqui est[aá](?:\s+o)?\s+resumo|resumo(?:\s+do\s+[aá]udio)?|tl;?dr)[:\s-]*$/i.test(lines[0]!)
+  ) {
+    lines.shift();
+  }
+
+  const text = lines.join('\n').trim();
+  if (!text || text.length > MAX_AUDIO_SUMMARY_CHARS) {
+    return null;
+  }
+
+  if (FORBIDDEN_SUMMARY_LEAK.test(text)) {
+    return null;
+  }
+
+  return text;
+}
+
 export function pickFallbackDeletedHeader(
   itemLabel = 'esta mensagem',
   pick: <T>(items: readonly T[]) => T = (items) => items[randomInt(items.length)]!,
@@ -157,6 +218,12 @@ export function pickFallbackMessage(
 ): string {
   const pool = kind === 'farewell' ? FALLBACK_FAREWELL_MESSAGES : FALLBACK_WARNING_MESSAGES;
   return pick(pool);
+}
+
+export function pickFallbackViewOnceMessage(
+  pick: <T>(items: readonly T[]) => T = (items) => items[randomInt(items.length)]!,
+): string {
+  return pick(FALLBACK_VIEW_ONCE_MESSAGES);
 }
 
 function describeError(error: unknown): string {
@@ -185,11 +252,11 @@ export class MessageGenerator {
       maxRetries: this.options.maxRetries ?? 0,
     });
 
-    return async ({ model, systemPrompt, userPrompt }) => {
+    return async ({ model, systemPrompt, userPrompt, maxTokens, temperature }) => {
       const completion = await client.chat.completions.create({
         model,
-        temperature: this.options.temperature ?? 1.05,
-        max_tokens: this.options.maxTokens ?? 60,
+        temperature: temperature ?? this.options.temperature ?? 1.05,
+        max_tokens: maxTokens ?? this.options.maxTokens ?? 60,
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userPrompt },
@@ -262,5 +329,68 @@ export class MessageGenerator {
       text: pickFallbackDeletedHeader(itemLabel, this.pick),
       source: 'fallback',
     };
+  }
+
+  async generateViewOnceRejection(): Promise<GeneratedMessage> {
+    if (!this.complete) {
+      return { text: pickFallbackViewOnceMessage(this.pick), source: 'fallback' };
+    }
+
+    try {
+      const raw = await this.complete({
+        model: this.options.model,
+        systemPrompt: SYSTEM_PROMPT_VIEW_ONCE,
+        userPrompt: 'Gere a resposta automática agora.',
+      });
+      const text = sanitizeMessage(raw);
+      if (text) {
+        return { text, source: 'llm' };
+      }
+      this.options.logger.warn(
+        'Resposta de viewOnce do LLM descartada por violar as regras; usando fallback.',
+      );
+    } catch (error) {
+      this.options.logger.warn(
+        { err: describeError(error) },
+        'Falha ao chamar o LLM para aviso de viewOnce; usando fallback.',
+      );
+    }
+
+    return { text: pickFallbackViewOnceMessage(this.pick), source: 'fallback' };
+  }
+
+  async summarizeAudio(transcript: string): Promise<string | null> {
+    if (!this.complete) {
+      return null;
+    }
+
+    const trimmed = transcript.trim();
+    if (!trimmed) {
+      return null;
+    }
+
+    try {
+      const raw = await this.complete({
+        model: this.options.model,
+        systemPrompt: SYSTEM_PROMPT_AUDIO_SUMMARY,
+        userPrompt: trimmed,
+        maxTokens: Math.max(this.options.maxTokens ?? 60, 350),
+        temperature: 0.3,
+      });
+      const summary = sanitizeAudioSummary(raw);
+      if (summary) {
+        return summary;
+      }
+      this.options.logger.warn(
+        'Resumo de audio do LLM descartado na sanitizacao; usando transcricao completa.',
+      );
+    } catch (error) {
+      this.options.logger.warn(
+        { err: describeError(error) },
+        'Falha ao resumir audio longo via LLM; usando transcricao completa.',
+      );
+    }
+
+    return null;
   }
 }

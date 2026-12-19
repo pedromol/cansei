@@ -382,3 +382,67 @@ void test('usa storage principal (Godis/Redis) e faz fallback para RAM quando of
   assert.equal(await guard.handleRevoke(jid, 'R3'), true);
   assert.equal(calls[2]?.payload, '🗑️ *Mensagem apagada:*\n\nram antes de voltar');
 });
+
+void test('handleEdit recupera texto original, atualiza cache e notifica no Telegram (1-a-1 e grupos)', async () => {
+  const { actions, calls } = createFakeActions();
+  const edits: Array<{ jid: string; original: string; edited: string }> = [];
+
+  const guard = new AntiDeleteGuard({
+    config: { ...createConfig(), antiEditEnabled: true },
+    actions,
+    logger: silentLogger,
+    notifyEdit: async (jid, original, edited) => {
+      edits.push({ jid, original, edited });
+    },
+  });
+
+  const dmJid = '5521999999999@s.whatsapp.net';
+  guard.capture(dmJid, 'E1', { kind: 'text', text: 'texto original' });
+
+  // getCachedEntry recupera sem remover
+  const cached = await guard.getCachedEntry(dmJid, 'E1');
+  assert.equal(cached?.content.kind, 'text');
+  assert.equal(guard.stats().count, 1);
+
+  // Primeira edicao notifica no Telegram (nao envia no chat) e atualiza cache
+  assert.equal(await guard.handleEdit(dmJid, 'E1', 'texto editado 1'), true);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(edits[0], {
+    jid: dmJid,
+    original: 'texto original',
+    edited: 'texto editado 1',
+  });
+
+  // Segunda edicao recupera 'texto editado 1' (que agora e o anterior)
+  assert.equal(await guard.handleEdit(dmJid, 'E1', 'texto editado 2'), true);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(edits[1], {
+    jid: dmJid,
+    original: 'texto editado 1',
+    edited: 'texto editado 2',
+  });
+
+  // Edicao identica e ignorada
+  assert.equal(await guard.handleEdit(dmJid, 'E1', 'texto editado 2'), false);
+  assert.equal(edits.length, 2);
+
+  // Em grupo tambem notifica apenas no Telegram
+  const groupJid = '120363111111111@g.us';
+  guard.capture(groupJid, 'GE1', { kind: 'text', text: 'segredo no grupo' });
+  assert.equal(await guard.handleEdit(groupJid, 'GE1', 'nada nao'), true);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(edits[2], {
+    jid: groupJid,
+    original: 'segredo no grupo',
+    edited: 'nada nao',
+  });
+
+  // Quando antiEditEnabled=false, ignora edicoes
+  const disabledGuard = new AntiDeleteGuard({
+    config: { ...createConfig(), antiEditEnabled: false },
+    actions,
+    logger: silentLogger,
+  });
+  disabledGuard.capture(dmJid, 'E2', { kind: 'text', text: 'antes' });
+  assert.equal(await disabledGuard.handleEdit(dmJid, 'E2', 'depois'), false);
+});

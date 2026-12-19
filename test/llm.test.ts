@@ -3,9 +3,11 @@ import test from 'node:test';
 import pino from 'pino';
 import {
   FALLBACK_MESSAGES,
+  FALLBACK_VIEW_ONCE_MESSAGES,
   MAX_MESSAGE_WORDS,
   MessageGenerator,
   countWords,
+  sanitizeAudioSummary,
   sanitizeDeletedHeader,
   sanitizeMessage,
 } from '../src/llm.js';
@@ -120,4 +122,67 @@ void test('generateDeletedHeader usa LLM sanitizado e cai no fallback quando fal
   assert.match(fallback.text, /IA/);
   assert.match(fallback.text, /este áudio/);
   assert.ok(fallback.text.endsWith(':'));
+});
+
+void test('sanitizeAudioSummary e summarizeAudio geram resumo em topicos e degradam para null em falha', async () => {
+  assert.equal(
+    sanitizeAudioSummary('Aqui está o resumo:\n• Reuniao as 15h\n• Levar contrato'),
+    '• Reuniao as 15h\n• Levar contrato',
+  );
+  assert.equal(sanitizeAudioSummary('   '), null);
+  assert.equal(sanitizeAudioSummary('Erro de api_key excedida'), null);
+
+  let receivedMaxTokens: number | undefined;
+  const generator = new MessageGenerator({
+    model: 'test',
+    logger,
+    maxTokens: 60,
+    complete: async (req) => {
+      receivedMaxTokens = req.maxTokens;
+      return '• Pedido confirmado para amanha\n• Valor combinado em 200 reais';
+    },
+  });
+
+  const summary = await generator.summarizeAudio('transcricao longa de teste');
+  assert.equal(summary, '• Pedido confirmado para amanha\n• Valor combinado em 200 reais');
+  assert.ok((receivedMaxTokens ?? 0) >= 350);
+
+  const failing = new MessageGenerator({
+    model: 'test',
+    logger,
+    complete: async () => {
+      throw new Error('llm offline');
+    },
+  });
+  assert.equal(await failing.summarizeAudio('transcricao'), null);
+});
+
+void test('generateViewOnceRejection usa LLM robotico e cai no pool de fallback quando offline', async () => {
+  for (const fallbackMsg of FALLBACK_VIEW_ONCE_MESSAGES) {
+    assert.ok(countWords(fallbackMsg) <= MAX_MESSAGE_WORDS, fallbackMsg);
+    assert.ok(sanitizeMessage(fallbackMsg) !== null, fallbackMsg);
+  }
+
+  const withLlm = new MessageGenerator({
+    model: 'test',
+    logger,
+    pick: first,
+    complete: async () =>
+      'Sistema de IA: este usuario nao recebe midias de visualizacao unica.',
+  });
+  const ok = await withLlm.generateViewOnceRejection();
+  assert.equal(ok.source, 'llm');
+  assert.equal(ok.text, 'Sistema de IA: este usuario nao recebe midias de visualizacao unica.');
+
+  const offline = new MessageGenerator({
+    model: 'test',
+    logger,
+    pick: first,
+    complete: async () => {
+      throw new Error('omniroute offline');
+    },
+  });
+  const fb = await offline.generateViewOnceRejection();
+  assert.equal(fb.source, 'fallback');
+  assert.equal(fb.text, FALLBACK_VIEW_ONCE_MESSAGES[0]);
 });

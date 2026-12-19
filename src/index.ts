@@ -25,12 +25,22 @@ import {
   type AntiDeleteActions,
   type CapturedContent,
 } from './antidelete.js';
-import { ConfigError, ensureRuntimeDirs, loadConfig, type AppConfig } from './config.js';
+import {
+  ConfigError,
+  ensureRuntimeDirs,
+  loadConfig,
+  normalizeIndividualJid,
+  type AppConfig,
+} from './config.js';
 import { EphemeralGuard, type GuardActions } from './guard.js';
 import { MessageGenerator } from './llm.js';
-import { TelegramNotifier } from './notifier.js';
+import { escapeHtml, formatPhoneFromJid, TelegramNotifier } from './notifier.js';
 import { RedisAntiDeleteStore } from './redis.js';
 import { AuditLogger, StateStore } from './state.js';
+import {
+  WhisperTranscriber,
+  type WhisperActions,
+} from './whisper.js';
 
 function loadStartupConfig(): AppConfig {
   try {
@@ -316,7 +326,232 @@ const antiDelete = new AntiDeleteGuard({
     }
     await notifier.send(text);
   },
+  notifyEdit: async (jid: string, originalText: string, editedText: string) => {
+    if (!notifier.enabled) {
+      return;
+    }
+    const resolvedJid = lidToPn.get(jid) ?? jid;
+    const origin = resolvedJid.endsWith('@g.us')
+      ? `Grupo ${resolvedJid.replace('@g.us', '')}`
+      : formatPhoneFromJid(resolvedJid);
+    const text = [
+      '✏️ <b>[Cansei] Mensagem editada</b>',
+      `<b>Origem:</b> <code>${escapeHtml(origin)}</code>`,
+      '',
+      `<b>Original:</b> ${escapeHtml(originalText)}`,
+      `<b>Editada:</b> ${escapeHtml(editedText)}`,
+    ].join('\n');
+    await notifier.send(text);
+  },
 });
+
+const whisperActions: WhisperActions = {
+  async replyText(jid, text, quotedMessage) {
+    const sock = await waitForSocket();
+    await sock.sendMessage(
+      jid,
+      { text },
+      quotedMessage ? { quoted: quotedMessage as WAMessage } : undefined,
+    );
+  },
+  async react(jid, messageKey, emoji) {
+    const sock = await waitForSocket();
+    await sock.sendMessage(jid, {
+      react: {
+        text: emoji,
+        key: messageKey as proto.IMessageKey,
+      },
+    });
+  },
+};
+
+const whisper = new WhisperTranscriber({
+  config,
+  actions: whisperActions,
+  summarizer: messages,
+  logger,
+  resolveJid: (jid) => lidToPn.get(jid) ?? pnToLid.get(jid),
+});
+
+const WHISPER_MAX_MESSAGE_AGE_MS = 5 * 60 * 1000;
+const VIEW_ONCE_MAX_MESSAGE_AGE_MS = 5 * 60 * 1000;
+const MAX_RECENT_AUDIO_MESSAGES = 500;
+const MAX_HANDLED_VIEW_ONCE_IDS = 1_000;
+const recentAudioMessages = new Map<string, WAMessage>();
+const handledViewOnceIds = new Set<string>();
+
+function trackViewOnceHandled(key: string): boolean {
+  if (handledViewOnceIds.has(key)) {
+    return false;
+  }
+  handledViewOnceIds.add(key);
+  if (handledViewOnceIds.size > MAX_HANDLED_VIEW_ONCE_IDS) {
+    const oldest = handledViewOnceIds.values().next().value;
+    if (oldest !== undefined) {
+      handledViewOnceIds.delete(oldest);
+    }
+  }
+  return true;
+}
+
+function isViewOnceMessage(
+  msg: WAMessage,
+  content: proto.IMessage | null | undefined,
+): boolean {
+  const keyIsViewOnce = Boolean(
+    (msg.key as { isViewOnce?: boolean } | undefined)?.isViewOnce,
+  );
+  if (keyIsViewOnce) {
+    return true;
+  }
+  if (isViewOnceWrapper(msg.message)) {
+    return true;
+  }
+  return Boolean(
+    content?.imageMessage?.viewOnce ||
+      content?.videoMessage?.viewOnce ||
+      content?.ptvMessage?.viewOnce ||
+      content?.audioMessage?.viewOnce,
+  );
+}
+
+async function handleViewOnceAutoReply(rawJid: string, msg: WAMessage): Promise<void> {
+  if (!config.viewOnceAutoReplyEnabled || !normalizeIndividualJid(rawJid)) {
+    return;
+  }
+
+  const tsSec = readNumericField(msg.messageTimestamp);
+  const msgAgeMs = tsSec !== undefined ? Date.now() - tsSec * 1000 : 0;
+  if (msgAgeMs > VIEW_ONCE_MAX_MESSAGE_AGE_MS) {
+    return;
+  }
+
+  const messageId = msg.key?.id;
+  if (messageId && !trackViewOnceHandled(`${rawJid}::${messageId}`)) {
+    return;
+  }
+
+  const generated = await messages.generateViewOnceRejection();
+  const sock = await waitForSocket();
+  await sock.sendMessage(rawJid, { text: generated.text });
+  logger.info(
+    { jid: rawJid, messageId, source: generated.source },
+    'Aviso automatico de midia viewOnce enviado no chat.',
+  );
+}
+
+function rememberAudioMessage(jid: string, messageId: string, msg: WAMessage): void {
+  const key = `${jid}::${messageId}`;
+  recentAudioMessages.delete(key);
+  recentAudioMessages.set(key, msg);
+  if (recentAudioMessages.size > MAX_RECENT_AUDIO_MESSAGES) {
+    const oldest = recentAudioMessages.keys().next().value;
+    if (oldest !== undefined) {
+      recentAudioMessages.delete(oldest);
+    }
+  }
+}
+
+function findRecentAudioMessage(jid: string, messageId: string): WAMessage | undefined {
+  const direct = recentAudioMessages.get(`${jid}::${messageId}`);
+  if (direct) {
+    return direct;
+  }
+  const alternate = lidToPn.get(jid) ?? pnToLid.get(jid);
+  if (alternate) {
+    return recentAudioMessages.get(`${alternate}::${messageId}`);
+  }
+  return undefined;
+}
+
+function extractEditedText(editedMessage: proto.IMessage | null | undefined): string | null {
+  if (!editedMessage) {
+    return null;
+  }
+  const inner = normalizeMessageContent(editedMessage) ?? editedMessage;
+  if (typeof inner.conversation === 'string' && inner.conversation.trim().length > 0) {
+    return inner.conversation;
+  }
+  if (inner.extendedTextMessage?.text) {
+    return inner.extendedTextMessage.text;
+  }
+  if (inner.imageMessage?.caption) {
+    return inner.imageMessage.caption;
+  }
+  if (inner.videoMessage?.caption) {
+    return inner.videoMessage.caption;
+  }
+  if (inner.documentMessage?.caption) {
+    return inner.documentMessage.caption;
+  }
+  return null;
+}
+
+async function handleWhisperReactionTrigger(
+  sock: WASocket,
+  rawJid: string,
+  reactionKey: proto.IMessageKey,
+): Promise<void> {
+  const targetId = reactionKey.id;
+  if (!targetId) {
+    return;
+  }
+
+  const targetJid = reactionKey.remoteJid || rawJid;
+  const recentMsg = findRecentAudioMessage(targetJid, targetId);
+  if (recentMsg) {
+    const recentContent = normalizeMessageContent(recentMsg.message);
+    const aud = recentContent?.audioMessage;
+    if (aud) {
+      const audioDownloadPromise = downloadMediaSafely(
+        sock,
+        recentMsg,
+        readNumericField(aud.fileLength),
+        config.whisperMaxAudioBytes,
+      );
+      whisper.enqueue(
+        {
+          jid: targetJid,
+          messageId: targetId,
+          quotedMessage: recentMsg,
+          messageKey: recentMsg.key,
+          ...(aud.mimetype ? { mimetype: aud.mimetype } : {}),
+          ...(typeof aud.seconds === 'number' ? { seconds: aud.seconds } : {}),
+          downloadAudio: () => audioDownloadPromise,
+        },
+        { force: true },
+      );
+      return;
+    }
+  }
+
+  const cached = await antiDelete.getCachedEntry(targetJid, targetId);
+  if (cached && cached.content.kind === 'audio' && cached.content.buffer) {
+    const audioContent = cached.content;
+    const stubQuoted: WAMessage = {
+      key: reactionKey,
+      message: { audioMessage: {} },
+    };
+    whisper.enqueue(
+      {
+        jid: targetJid,
+        messageId: targetId,
+        quotedMessage: stubQuoted,
+        messageKey: reactionKey,
+        ...(audioContent.mimetype ? { mimetype: audioContent.mimetype } : {}),
+        ...(typeof audioContent.seconds === 'number' ? { seconds: audioContent.seconds } : {}),
+        downloadAudio: async () => ({ buffer: audioContent.buffer }),
+      },
+      { force: true },
+    );
+    return;
+  }
+
+  logger.debug(
+    { jid: targetJid, messageId: targetId },
+    'Reacao gatilho do Whisper recebida, mas o audio nao esta disponivel no cache.',
+  );
+}
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -448,8 +683,9 @@ async function downloadMediaSafely(
   sock: WASocket,
   msg: WAMessage,
   declaredLength: number | undefined,
+  maxBytes = config.antiDeleteMaxMediaBytes,
 ): Promise<{ buffer?: Buffer; skippedReason?: 'too_large' | 'download_failed' }> {
-  if (declaredLength !== undefined && declaredLength > config.antiDeleteMaxMediaBytes) {
+  if (declaredLength !== undefined && declaredLength > maxBytes) {
     return { skippedReason: 'too_large' };
   }
 
@@ -463,14 +699,14 @@ async function downloadMediaSafely(
         reuploadRequest: sock.updateMediaMessage,
       },
     );
-    if (buffer.byteLength > config.antiDeleteMaxMediaBytes) {
+    if (buffer.byteLength > maxBytes) {
       return { skippedReason: 'too_large' };
     }
     return { buffer };
   } catch (error) {
     logger.warn(
       { err: describeError(error), messageId: msg.key?.id },
-      'Falha ao baixar midia para o cache anti-delete.',
+      'Falha ao baixar midia da mensagem.',
     );
     return { skippedReason: 'download_failed' };
   }
@@ -716,6 +952,55 @@ function bindSocketEvents(sock: WASocket): void {
 
       const content = normalizeMessageContent(msg.message);
       const protocolMsg = content?.protocolMessage;
+      const editProto =
+        protocolMsg && protocolMsg.type === proto.Message.ProtocolMessage.Type.MESSAGE_EDIT
+          ? protocolMsg
+          : msg.message?.editedMessage?.message?.protocolMessage;
+
+      if (!protocolMsg && !msg.key?.fromMe && isViewOnceMessage(msg, content)) {
+        void handleViewOnceAutoReply(rawJid, msg).catch((error: unknown) => {
+          logger.error(
+            { err: describeError(error), jid: rawJid, messageId: msg.key?.id },
+            'Falha ao enviar aviso automatico de midia viewOnce.',
+          );
+        });
+        continue;
+      }
+
+      if (msg.key?.id && content?.audioMessage) {
+        rememberAudioMessage(rawJid, msg.key.id, msg);
+      }
+
+      if (content?.reactionMessage && msg.key?.fromMe) {
+        const reaction = content.reactionMessage;
+        if (reaction.key && whisper.isTriggerEmoji(reaction.text)) {
+          void handleWhisperReactionTrigger(sock, rawJid, reaction.key).catch((error: unknown) => {
+            logger.error(
+              { err: describeError(error), jid: rawJid, messageId: reaction.key?.id },
+              'Falha ao processar reacao gatilho do Whisper.',
+            );
+          });
+        }
+        continue;
+      }
+
+      if (editProto && editProto.key?.id) {
+        if (!msg.key?.fromMe && !editProto.key.fromMe) {
+          const editedText = extractEditedText(editProto.editedMessage);
+          if (editedText) {
+            void antiDelete
+              .handleEdit(rawJid, editProto.key.id, editedText)
+              .catch((error: unknown) => {
+                logger.error(
+                  { err: describeError(error), jid: rawJid, messageId: editProto.key?.id },
+                  'Falha ao processar mensagem editada.',
+                );
+              });
+          }
+        }
+        continue;
+      }
+
       if (
         protocolMsg &&
         protocolMsg.type === proto.Message.ProtocolMessage.Type.REVOKE
@@ -758,9 +1043,10 @@ function bindSocketEvents(sock: WASocket): void {
         }
 
         const messageId = msg.key?.id;
+        const tsSec = readNumericField(msg.messageTimestamp);
+        const msgAgeMs = tsSec !== undefined ? Date.now() - tsSec * 1000 : 0;
+
         if (messageId && content && antiDelete.shouldMonitor(rawJid)) {
-          const tsSec = readNumericField(msg.messageTimestamp);
-          const msgAgeMs = tsSec !== undefined ? Date.now() - tsSec * 1000 : 0;
           if (msgAgeMs <= config.antiDeleteTtlMs) {
             void antiDelete
               .captureAsync(rawJid, messageId, () => extractCapturedContent(sock, msg, content))
@@ -771,6 +1057,30 @@ function bindSocketEvents(sock: WASocket): void {
                 );
               });
           }
+        }
+
+        if (
+          messageId &&
+          content?.audioMessage &&
+          whisper.shouldTranscribe(rawJid) &&
+          msgAgeMs <= WHISPER_MAX_MESSAGE_AGE_MS
+        ) {
+          const aud = content.audioMessage;
+          const audioDownloadPromise = downloadMediaSafely(
+            sock,
+            msg,
+            readNumericField(aud.fileLength),
+            config.whisperMaxAudioBytes,
+          );
+          whisper.enqueue({
+            jid: rawJid,
+            messageId,
+            quotedMessage: msg,
+            messageKey: msg.key,
+            ...(aud.mimetype ? { mimetype: aud.mimetype } : {}),
+            ...(typeof aud.seconds === 'number' ? { seconds: aud.seconds } : {}),
+            downloadAudio: () => audioDownloadPromise,
+          });
         }
       }
     }
@@ -1039,6 +1349,9 @@ async function shutdown(exitCode: number): Promise<void> {
     }
 
     antiDelete.clear();
+    recentAudioMessages.clear();
+    handledViewOnceIds.clear();
+    whisper.stop();
 
     if (redisStore) {
       try {
@@ -1089,6 +1402,8 @@ async function main(): Promise<void> {
       openaiConfigured: Boolean(config.openaiApiKey),
       telegramConfigured: notifier.enabled,
       antiDeleteEnabled: config.antiDeleteEnabled,
+      antiEditEnabled: config.antiEditEnabled,
+      viewOnceAutoReplyEnabled: config.viewOnceAutoReplyEnabled,
       antiDeleteAllowAll: config.antiDeleteAllowAll,
       antiDeleteAllowedContacts: config.antiDeleteAllowAll
         ? 'all'
@@ -1100,6 +1415,15 @@ async function main(): Promise<void> {
       antiDeleteMaxMessages: config.antiDeleteMaxMessages,
       antiDeleteStorage: redisStore ? (redisOnline ? 'redis' : 'memory-fallback') : 'memory',
       redisConfigured: Boolean(redisStore),
+      whisperEnabled: config.whisperEnabled,
+      whisperBaseUrl: config.whisperBaseUrl,
+      whisperModel: config.whisperModel,
+      whisperLanguage: config.whisperLanguage ?? 'auto',
+      whisperMaxQueueSize: config.whisperMaxQueueSize,
+      whisperTriggerEmojis: [...config.whisperTriggerEmojis],
+      whisperProgressReaction: config.whisperProgressReaction ?? 'none',
+      whisperSummaryMinSeconds: config.whisperSummaryMinSeconds,
+      whisperSummaryMinChars: config.whisperSummaryMinChars,
     },
     'Configuracao carregada.',
   );

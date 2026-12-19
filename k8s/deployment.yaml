@@ -48,6 +48,8 @@ data:
 
   # Anti-delete para conversas 1-a-1 (usa Redis/Godis como storage principal, fallback em RAM).
   ANTI_DELETE_ENABLED: "true"
+  ANTI_EDIT_ENABLED: "true"
+  VIEW_ONCE_AUTO_REPLY_ENABLED: "true"
   ANTI_DELETE_ALLOWED_JIDS: "*"
   ANTI_DELETE_EXCLUDED_JIDS: ""
   ANTI_DELETE_TTL_HOURS: "48"
@@ -57,6 +59,21 @@ data:
   REDIS_URL: "redis://godis.godis.svc:6379"
   REDIS_KEY_PREFIX: "cansei:antidelete:"
   REDIS_TIMEOUT_MS: "2000"
+
+  # Transcricao automatica de audios recebidos via Whisper (fila FIFO interna).
+  WHISPER_ENABLED: "true"
+  WHISPER_BASE_URL: "http://whisper.whisper.svc:8000"
+  WHISPER_MODEL: "deepdml/faster-whisper-large-v3-turbo-ct2"
+  WHISPER_LANGUAGE: "pt"
+  WHISPER_TIMEOUT_MS: "180000"
+  WHISPER_MAX_AUDIO_MB: "25"
+  WHISPER_MAX_QUEUE_SIZE: "50"
+  WHISPER_TRIGGER_EMOJIS: "👂,📝"
+  WHISPER_PROGRESS_REACTION: "⏳"
+  WHISPER_SUMMARY_MIN_SECONDS: "60"
+  WHISPER_SUMMARY_MIN_CHARS: "450"
+  WHISPER_ALLOWED_JIDS: "*"
+  WHISPER_EXCLUDED_JIDS: ""
 
   # Caminhos dentro do volume persistente.
   AUTH_DIR: "/var/lib/cansei/auth"

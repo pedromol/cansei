@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { TelegramNotifier, formatPhoneFromJid } from '../src/notifier.js';
+import { TelegramNotifier, escapeHtml, formatPhoneFromJid } from '../src/notifier.js';
 
 void test('formatPhoneFromJid formata jid individual corretamente', () => {
   assert.equal(formatPhoneFromJid('5521999999999@s.whatsapp.net'), '+5521999999999');
@@ -102,4 +102,8 @@ void test('TelegramNotifier envia payload correto para api do Telegram', async (
   });
   assert.equal(sentRequests.length, 5);
   assert.ok(sentRequests[4]?.body.includes('Ação Cancelada'));
+});
+
+void test('escapeHtml escapa caracteres especiais HTML', () => {
+  assert.equal(escapeHtml('<script>&"test"</script>'), '&lt;script&gt;&amp;"test"&lt;/script&gt;');
 });

@@ -121,7 +121,9 @@ export type AntiDeleteConfig = Pick<
   | 'antiDeleteMaxCacheBytes'
   | 'antiDeleteMaxMediaBytes'
   | 'antiDeleteMaxMessages'
->;
+> & {
+  antiEditEnabled?: boolean;
+};
 
 export interface AntiDeleteCacheEntry {
   jid: string;
@@ -149,6 +151,7 @@ export interface AntiDeleteGuardOptions {
   now?: () => number;
   notifier?: Pick<TelegramNotifier, 'send' | 'enabled'>;
   notifyGroup?: (jid: string, content: CapturedContent) => Promise<void>;
+  notifyEdit?: (jid: string, originalText: string, editedText: string) => Promise<void>;
 }
 
 const ENTRY_OVERHEAD_BYTES = 256;
@@ -469,6 +472,156 @@ export class AntiDeleteGuard {
     return true;
   }
 
+  private async lookupEntry(
+    jid: string,
+    messageId: string,
+    nowMs: number,
+  ): Promise<{ matchedKey: string; entry: AntiDeleteCacheEntry; foundInPrimary: boolean } | null> {
+    const candidateJids = this.candidateJidsFor(jid);
+
+    // Se a mensagem ainda esta sendo baixada, aguarda antes de consultar o cache.
+    for (const candidate of candidateJids) {
+      const pending = this.pendingCaptures.get(makeCacheKey(candidate, messageId));
+      if (pending) {
+        await pending;
+      }
+    }
+
+    this.prune(nowMs);
+
+    if (this.options.store) {
+      for (const candidate of candidateJids) {
+        const key = makeCacheKey(candidate, messageId);
+        let found: AntiDeleteCacheEntry | null = null;
+        try {
+          found = await this.options.store.get(key);
+        } catch {
+          found = null;
+        }
+        if (found) {
+          if (nowMs - found.receivedAt > this.options.config.antiDeleteTtlMs) {
+            await this.options.store.delete(key).catch(() => undefined);
+            continue;
+          }
+          return { matchedKey: key, entry: found, foundInPrimary: true };
+        }
+      }
+    }
+
+    for (const candidate of candidateJids) {
+      const key = makeCacheKey(candidate, messageId);
+      const found = this.entries.get(key);
+      if (found) {
+        return { matchedKey: key, entry: found, foundInPrimary: false };
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Consulta uma entrada no cache (RAM ou Redis/Godis) sem remove-la.
+   * Util para recursos sob demanda (ex.: transcricao via reacao).
+   */
+  async getCachedEntry(
+    rawJid: string,
+    messageId: string,
+    nowMs = this.now(),
+  ): Promise<AntiDeleteCacheEntry | null> {
+    if (!rawJid || !messageId) {
+      return null;
+    }
+
+    const jid = normalizeIndividualJid(rawJid) ?? (isJidGroup(rawJid) ? rawJid : null);
+    if (!jid) {
+      return null;
+    }
+
+    const found = await this.lookupEntry(jid, messageId, nowMs);
+    return found ? found.entry : null;
+  }
+
+  /**
+   * Trata um evento de edicao de mensagem (MESSAGE_EDIT), recupera o texto
+   * original do cache e atualiza o cache com o novo texto.
+   */
+  async handleEdit(
+    rawJid: string,
+    editedMessageId: string,
+    newText: string,
+    nowMs = this.now(),
+  ): Promise<boolean> {
+    if ((this.options.config.antiEditEnabled ?? true) === false) {
+      return false;
+    }
+
+    const jid = this.shouldMonitor(rawJid);
+    if (!jid || !editedMessageId) {
+      return false;
+    }
+
+    const cleanedNew = newText.trim();
+    if (!cleanedNew) {
+      return false;
+    }
+
+    const found = await this.lookupEntry(jid, editedMessageId, nowMs);
+    if (!found) {
+      this.options.logger.debug(
+        { jid: maskJid(jid), messageId: editedMessageId },
+        'Edicao recebida, mas a mensagem original nao esta no cache.',
+      );
+      return false;
+    }
+
+    const { entry } = found;
+    let originalText: string | undefined;
+    let updatedContent: CapturedContent | null = null;
+
+    if (entry.content.kind === 'text') {
+      originalText = entry.content.text;
+      updatedContent = { kind: 'text', text: cleanedNew };
+    } else if (
+      (entry.content.kind === 'image' ||
+        entry.content.kind === 'video' ||
+        entry.content.kind === 'document') &&
+      entry.content.caption !== undefined
+    ) {
+      originalText = entry.content.caption;
+      updatedContent = { ...entry.content, caption: cleanedNew };
+    }
+
+    if (!originalText || originalText.trim() === cleanedNew) {
+      return false;
+    }
+
+    // Atualiza o cache para capturar futuras edicoes ou eventual exclusao posterior.
+    if (updatedContent) {
+      await this.storeEntry(entry.jid, entry.messageId, updatedContent, entry.receivedAt, entry.authorJid);
+    }
+
+    try {
+      if (this.options.notifyEdit) {
+        await this.options.notifyEdit(jid, originalText, cleanedNew);
+        this.options.logger.info(
+          { jid: maskJid(jid), messageId: editedMessageId },
+          'Mensagem editada notificada no Telegram.',
+        );
+      }
+      return true;
+    } catch (error) {
+      this.options.logger.error(
+        {
+          jid: maskJid(jid),
+          messageId: editedMessageId,
+          err: describeError(error),
+        },
+        'Falha ao lidar com mensagem editada.',
+      );
+      return false;
+    }
+  }
+
   /**
    * Trata um evento de revogacao ("Apagar para todos") e responde no proprio
    * chat com o conteudo original recuperado da memoria.
@@ -483,63 +636,16 @@ export class AntiDeleteGuard {
       return false;
     }
 
-    const candidateJids = this.candidateJidsFor(jid);
-
-    // Se a mensagem ainda esta sendo baixada, aguarda antes de consultar o cache.
-    for (const candidate of candidateJids) {
-      const pending = this.pendingCaptures.get(makeCacheKey(candidate, revokedMessageId));
-      if (pending) {
-        await pending;
-      }
-    }
-
-    this.prune(nowMs);
-
-    let matchedKey: string | null = null;
-    let entry: AntiDeleteCacheEntry | undefined;
-    let foundInPrimary = false;
-
-    if (this.options.store) {
-      for (const candidate of candidateJids) {
-        const key = makeCacheKey(candidate, revokedMessageId);
-        let found: AntiDeleteCacheEntry | null = null;
-        try {
-          found = await this.options.store.get(key);
-        } catch {
-          found = null;
-        }
-        if (found) {
-          if (nowMs - found.receivedAt > this.options.config.antiDeleteTtlMs) {
-            await this.options.store.delete(key).catch(() => undefined);
-            continue;
-          }
-          matchedKey = key;
-          entry = found;
-          foundInPrimary = true;
-          break;
-        }
-      }
-    }
-
-    if (!entry) {
-      for (const candidate of candidateJids) {
-        const key = makeCacheKey(candidate, revokedMessageId);
-        const found = this.entries.get(key);
-        if (found) {
-          matchedKey = key;
-          entry = found;
-          break;
-        }
-      }
-    }
-
-    if (!entry || !matchedKey) {
+    const found = await this.lookupEntry(jid, revokedMessageId, nowMs);
+    if (!found) {
       this.options.logger.debug(
         { jid: maskJid(jid), messageId: revokedMessageId },
         'Revogacao recebida, mas a mensagem original nao esta no cache.',
       );
       return false;
     }
+
+    const { matchedKey, entry, foundInPrimary } = found;
 
     if (foundInPrimary && this.options.store) {
       await this.options.store.delete(matchedKey).catch(() => undefined);

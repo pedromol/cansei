@@ -398,22 +398,25 @@ const antiDelete = new AntiDeleteGuard({
 });
 
 const whisperActions: WhisperActions = {
-  async replyText(jid, text, quotedMessage) {
-    const sock = await waitForSocket();
-    await sock.sendMessage(
+  async replyText(jid, text, _quotedMessage, meta) {
+    if (!notifier.enabled) {
+      logger.warn(
+        { jid, messageId: meta?.messageId },
+        'Audio transcrito, mas Telegram nao esta configurado; transcricao descartada.',
+      );
+      return;
+    }
+    const sent = await notifier.notifyAudioTranscription({
       jid,
-      { text },
-      quotedMessage ? { quoted: quotedMessage as WAMessage } : undefined,
-    );
-  },
-  async react(jid, messageKey, emoji) {
-    const sock = await waitForSocket();
-    await sock.sendMessage(jid, {
-      react: {
-        text: emoji,
-        key: messageKey as proto.IMessageKey,
-      },
+      text,
+      ...(meta?.summarized !== undefined ? { summarized: meta.summarized } : {}),
+      ...(meta?.seconds !== undefined ? { seconds: meta.seconds } : {}),
+      ...(meta?.senderName ? { senderName: meta.senderName } : {}),
+      ...(meta?.participant ? { participant: meta.participant } : {}),
     });
+    if (!sent) {
+      throw new Error('Falha ao enviar transcricao de audio para o Telegram.');
+    }
   },
 };
 
@@ -622,6 +625,8 @@ async function handleWhisperReactionTrigger(
           messageId: targetId,
           quotedMessage: recentMsg,
           messageKey: recentMsg.key,
+          ...(recentMsg.pushName ? { senderName: recentMsg.pushName } : {}),
+          ...(recentMsg.key?.participant ? { participant: recentMsg.key.participant } : {}),
           ...(aud.mimetype ? { mimetype: aud.mimetype } : {}),
           ...(typeof aud.seconds === 'number' ? { seconds: aud.seconds } : {}),
           downloadAudio: () => audioDownloadPromise,
@@ -645,6 +650,7 @@ async function handleWhisperReactionTrigger(
         messageId: targetId,
         quotedMessage: stubQuoted,
         messageKey: reactionKey,
+        ...(reactionKey.participant ? { participant: reactionKey.participant } : {}),
         ...(audioContent.mimetype ? { mimetype: audioContent.mimetype } : {}),
         ...(typeof audioContent.seconds === 'number' ? { seconds: audioContent.seconds } : {}),
         downloadAudio: async () => ({ buffer: audioContent.buffer }),
@@ -1258,6 +1264,8 @@ function bindSocketEvents(sock: WASocket): void {
             messageId,
             quotedMessage: msg,
             messageKey: msg.key,
+            ...(msg.pushName ? { senderName: msg.pushName } : {}),
+            ...(msg.key?.participant ? { participant: msg.key.participant } : {}),
             ...(aud.mimetype ? { mimetype: aud.mimetype } : {}),
             ...(typeof aud.seconds === 'number' ? { seconds: aud.seconds } : {}),
             downloadAudio: () => audioDownloadPromise,

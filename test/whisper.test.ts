@@ -548,3 +548,49 @@ void test('resume audios longos via summarizer e faz fallback para texto puro em
 
   assert.equal(replies[2]?.text, 'Texto completo do audio recebido.');
 });
+
+void test('repassa metadados completos da transcricao para replyText', async () => {
+  let receivedMeta: unknown;
+  const transcriber = new WhisperTranscriber({
+    config: makeConfig({ whisperSummaryMinSeconds: 60 }),
+    actions: {
+      async replyText(_jid, _text, _quoted, meta) {
+        receivedMeta = meta;
+      },
+    },
+    summarizer: {
+      async summarizeAudio() {
+        return '• Resumo curto';
+      },
+    },
+    logger: silentLogger,
+    fetchFn: async () =>
+      new Response(JSON.stringify({ text: 'Transcricao completa original.' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+  });
+
+  transcriber.enqueue({
+    jid: '120363111111111@g.us',
+    messageId: 'meta-1',
+    quotedMessage: {},
+    senderName: 'Pedro',
+    participant: '5521999999999@s.whatsapp.net',
+    seconds: 80,
+    downloadAudio: async () => ({ buffer: Buffer.from('audio-meta') }),
+  });
+
+  await transcriber.waitForIdle();
+
+  assert.deepEqual(receivedMeta, {
+    jid: '120363111111111@g.us',
+    messageId: 'meta-1',
+    text: '• Resumo curto',
+    transcript: 'Transcricao completa original.',
+    summarized: true,
+    seconds: 80,
+    senderName: 'Pedro',
+    participant: '5521999999999@s.whatsapp.net',
+  });
+});

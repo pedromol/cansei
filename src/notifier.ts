@@ -9,6 +9,51 @@ export interface TelegramNotifierOptions {
   resolveJid?: (jid: string) => string | undefined;
 }
 
+export interface AudioTranscriptionNotification {
+  jid: string;
+  text: string;
+  summarized?: boolean;
+  seconds?: number;
+  senderName?: string;
+  participant?: string;
+}
+
+const TELEGRAM_MAX_MESSAGE_LENGTH = 4_096;
+
+export function formatAudioDuration(seconds: number | undefined): string | undefined {
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds <= 0) {
+    return undefined;
+  }
+  const total = Math.round(seconds);
+  if (total < 60) {
+    return `${total}s`;
+  }
+  const minutes = Math.floor(total / 60);
+  const rem = total % 60;
+  return rem > 0 ? `${minutes}m ${rem}s` : `${minutes}m`;
+}
+
+function fitHtmlBody(header: string, rawBody: string, maxLength = TELEGRAM_MAX_MESSAGE_LENGTH): string {
+  const prefix = `${header}\n\n`;
+  const escaped = escapeHtml(rawBody);
+  if (prefix.length + escaped.length <= maxLength) {
+    return `${prefix}${escaped}`;
+  }
+  const suffix = '…';
+  const available = Math.max(0, maxLength - prefix.length - suffix.length);
+  let low = 0;
+  let high = rawBody.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (escapeHtml(rawBody.slice(0, mid)).length <= available) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return `${prefix}${escapeHtml(rawBody.slice(0, low).trimEnd())}${suffix}`;
+}
+
 export function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
@@ -172,6 +217,56 @@ export class TelegramNotifier {
         return false;
     }
 
+    return this.send(message);
+  }
+
+  async notifyAudioTranscription(input: AudioTranscriptionNotification): Promise<boolean> {
+    if (!this.enabled) {
+      return false;
+    }
+
+    const resolvedJid = this.resolveJid ? this.resolveJid(input.jid) ?? input.jid : input.jid;
+    const isGroup = resolvedJid.endsWith('@g.us');
+    const cleanName = input.senderName?.trim();
+    const lines: string[] = [
+      input.summarized
+        ? '🎧 <b>[Cansei] Resumo de áudio</b>'
+        : '🎙️ <b>[Cansei] Transcrição de áudio</b>',
+    ];
+
+    if (isGroup) {
+      lines.push(`<b>Grupo:</b> <code>${escapeHtml(resolvedJid.replace('@g.us', ''))}</code>`);
+      if (input.participant || cleanName) {
+        const resolvedParticipant = input.participant
+          ? this.resolveJid
+            ? this.resolveJid(input.participant) ?? input.participant
+            : input.participant
+          : undefined;
+        const participantPhone = resolvedParticipant
+          ? formatPhoneFromJid(resolvedParticipant)
+          : undefined;
+        const senderLabel =
+          cleanName && participantPhone
+            ? `${escapeHtml(cleanName)} (<code>${escapeHtml(participantPhone)}</code>)`
+            : cleanName
+              ? escapeHtml(cleanName)
+              : `<code>${escapeHtml(participantPhone!)}</code>`;
+        lines.push(`<b>Remetente:</b> ${senderLabel}`);
+      }
+    } else {
+      const phone = formatPhoneFromJid(resolvedJid);
+      const contactLabel = cleanName
+        ? `${escapeHtml(cleanName)} (<code>${escapeHtml(phone)}</code>)`
+        : `<code>${escapeHtml(phone)}</code>`;
+      lines.push(`<b>Contato:</b> ${contactLabel}`);
+    }
+
+    const duration = formatAudioDuration(input.seconds);
+    if (duration) {
+      lines.push(`<b>Duração:</b> ${duration}`);
+    }
+
+    const message = fitHtmlBody(lines.join('\n'), input.text);
     return this.send(message);
   }
 }

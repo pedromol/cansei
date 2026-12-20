@@ -13,13 +13,31 @@ export interface WhisperJob {
   messageId: string;
   quotedMessage: unknown;
   messageKey?: unknown;
+  senderName?: string;
+  participant?: string;
   mimetype?: string;
   seconds?: number;
   downloadAudio: () => Promise<DownloadedAudio>;
 }
 
+export interface WhisperTranscriptionResult {
+  jid: string;
+  messageId: string;
+  text: string;
+  transcript: string;
+  summarized: boolean;
+  seconds?: number;
+  senderName?: string;
+  participant?: string;
+}
+
 export interface WhisperActions {
-  replyText(jid: string, text: string, quotedMessage: unknown): Promise<void>;
+  replyText(
+    jid: string,
+    text: string,
+    quotedMessage: unknown,
+    meta?: WhisperTranscriptionResult,
+  ): Promise<void>;
   react?(jid: string, messageKey: unknown, emoji: string): Promise<void>;
 }
 
@@ -458,7 +476,16 @@ export class WhisperTranscriber {
         return;
       }
 
-      await this.actions.replyText(job.jid, replyBody, job.quotedMessage);
+      await this.actions.replyText(job.jid, replyBody, job.quotedMessage, {
+        jid: job.jid,
+        messageId: job.messageId,
+        text: replyBody,
+        transcript: cleaned,
+        summarized,
+        ...(job.seconds !== undefined ? { seconds: job.seconds } : {}),
+        ...(job.senderName ? { senderName: job.senderName } : {}),
+        ...(job.participant ? { participant: job.participant } : {}),
+      });
       this.logger.info(
         {
           jid: maskedJid,
@@ -469,7 +496,7 @@ export class WhisperTranscriber {
           summarized,
           durationMs: this.now() - startedAt,
         },
-        'Audio transcrito e respondido no chat.',
+        'Audio transcrito e entregue.',
       );
     } catch (error) {
       this.logger.error(
@@ -478,7 +505,7 @@ export class WhisperTranscriber {
           messageId: job.messageId,
           err: describeError(error),
         },
-        'Falha ao enviar reply com a transcricao no chat.',
+        'Falha ao entregar transcricao do audio.',
       );
     } finally {
       if (reacted) {

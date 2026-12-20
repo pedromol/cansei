@@ -55,7 +55,7 @@ data:
   CALL_REJECT_ENABLED: "true"
   CALL_REJECT_EXCLUDED_JIDS: ""
   CALL_REJECT_COOLDOWN_SECONDS: "60"
-  NO_HELLO_ENABLED: "true"
+  NO_HELLO_ENABLED: "false"
   NO_HELLO_ALLOWED_JIDS: "*"
   NO_HELLO_EXCLUDED_JIDS: ""
   NO_HELLO_DELAY_SECONDS: "45"
@@ -73,7 +73,7 @@ data:
   REDIS_KEY_PREFIX: "cansei:antidelete:"
   REDIS_TIMEOUT_MS: "2000"
 
-  # Transcricao automatica de audios recebidos via Whisper (fila FIFO interna).
+  # Transcricao automatica de audios recebidos via Whisper (enviada no Telegram).
   WHISPER_ENABLED: "true"
   WHISPER_BASE_URL: "http://whisper.whisper.svc:8000"
   WHISPER_MODEL: "deepdml/faster-whisper-large-v3-turbo-ct2"

@@ -62,7 +62,7 @@ jobs:
           username: ${{ secrets.DOCKER_HUB_USERNAME }}
           password: ${{ secrets.DOCKER_HUB_TOKEN }}
 
-      - name: Build
+      - name: Build multi-arch
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -71,6 +71,15 @@ jobs:
           tags: cansei:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Load amd64 image for verification
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: cansei:latest
+          cache-from: type=gha
 
       - name: Verify image loads
         run: docker run --rm cansei:latest node --version

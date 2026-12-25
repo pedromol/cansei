@@ -48,6 +48,7 @@ interface HarnessOptions {
   callInit?: boolean;
   cooldownMs?: number;
   config?: Partial<GuardConfig>;
+  isSelfJid?: (jid: string) => boolean;
 }
 
 async function createHarness(t: TestContext, options: HarnessOptions = {}) {
@@ -118,6 +119,7 @@ async function createHarness(t: TestContext, options: HarnessOptions = {}) {
     messages,
     actions,
     logger,
+    ...(options.isSelfJid ? { isSelfJid: options.isSelfJid } : {}),
     scheduler,
     now: () => clock.now,
     randomDelayMs: () => 10_000,
@@ -563,4 +565,51 @@ test('ensureEnabledOnMessage ignora contatos da lista de exclusao', async (t) =>
 
   assert.equal(harness.calls.ephemeral.length, 0);
   assert.equal(harness.state.has(EXCLUDED_JID), false);
+});
+
+test('observe e ensureEnabledOnMessage ignoram o proprio JID/LID da conta', async (t) => {
+  const SELF_LID = '170961827541013@lid';
+  const harness = await createHarness(t, {
+    config: {
+      allowAll: true,
+      allowedJids: new Set(['*']),
+      excludedJids: new Set(),
+    },
+    isSelfJid: (jid) => jid === SELF_LID,
+  });
+
+  await harness.guard.observe(SELF_LID, 0, 'update');
+  await harness.guard.ensureEnabledOnMessage(SELF_LID, 0);
+  await harness.audit.flush();
+
+  assert.equal(harness.calls.ephemeral.length, 0);
+  assert.equal(harness.calls.texts.length, 0);
+  assert.equal(harness.calls.blocks.length, 0);
+  assert.equal(harness.state.has(SELF_LID), false);
+});
+
+test('onConnectionOpen cancela acao pendente caso o contato seja o proprio JID da conta', async (t) => {
+  const SELF_LID = '170961827541013@lid';
+  const harness = await createHarness(t, {
+    config: {
+      allowAll: true,
+      allowedJids: new Set(['*']),
+      excludedJids: new Set(),
+    },
+    isSelfJid: (jid) => jid === SELF_LID,
+  });
+
+  await harness.state.update(SELF_LID, (current) => ({
+    ...current,
+    offCount: 2,
+    pending: true,
+    pendingUntil: new Date(START + 60_000).toISOString(),
+    lastKnownExpiration: 0,
+  }));
+
+  await harness.guard.onConnectionOpen();
+  await harness.audit.flush();
+
+  assert.equal(harness.state.get(SELF_LID).pending, false);
+  assert.equal(harness.scheduler.pending, 0);
 });

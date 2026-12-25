@@ -190,8 +190,11 @@ function registerJidPair(jidA: unknown, jidB: unknown): void {
   if (typeof jidA !== 'string' || typeof jidB !== 'string' || !jidA || !jidB) {
     return;
   }
-  const a = jidA.includes('@') ? jidA : `${jidA}@s.whatsapp.net`;
-  const b = jidB.includes('@') ? jidB : `${jidB}@s.whatsapp.net`;
+  const a = normalizeIndividualJid(jidA);
+  const b = normalizeIndividualJid(jidB);
+  if (!a || !b) {
+    return;
+  }
   if (a.endsWith('@lid') && b.endsWith('@s.whatsapp.net')) {
     lidToPn.set(a, b);
     pnToLid.set(b, a);
@@ -199,6 +202,17 @@ function registerJidPair(jidA: unknown, jidB: unknown): void {
     lidToPn.set(b, a);
     pnToLid.set(a, b);
   }
+}
+
+function isSelfJid(jid: string | null | undefined, sock: WASocket | null = socket): boolean {
+  if (!jid || !sock?.user) {
+    return false;
+  }
+  const meId = sock.user.id;
+  const meLid = (sock.user as { lid?: string } | undefined)?.lid;
+  return Boolean(
+    (meId && areJidsSameUser(jid, meId)) || (meLid && areJidsSameUser(jid, meLid)),
+  );
 }
 
 const actions: GuardActions = {
@@ -270,6 +284,7 @@ const guard = new EphemeralGuard({
   notifier,
   logger,
   resolveJid: (jid) => lidToPn.get(jid) ?? pnToLid.get(jid),
+  isSelfJid: (jid) => isSelfJid(jid),
 });
 
 const antiDeleteActions: AntiDeleteActions = {
@@ -1025,12 +1040,7 @@ function bindSocketEvents(sock: WASocket): void {
       return;
     }
     // Estritamente 1x1 (@s.whatsapp.net ou @lid), nunca grupos ou canais.
-    if (!normalizeIndividualJid(from)) {
-      return;
-    }
-    const meId = sock.user?.id;
-    const meLid = (sock.user as { lid?: string } | undefined)?.lid;
-    if ((meId && areJidsSameUser(from, meId)) || (meLid && areJidsSameUser(from, meLid))) {
+    if (!normalizeIndividualJid(from) || isSelfJid(from, sock)) {
       return;
     }
     const children = Array.isArray(node.content) ? node.content : [];
@@ -1100,7 +1110,7 @@ function bindSocketEvents(sock: WASocket): void {
       registerJidPair(jid, pnJid);
       const rawExp = asRecord(update)?.ephemeralExpiration;
       const expiration = readExpiration(rawExp);
-      if (expiration === undefined) {
+      if (expiration === undefined || isSelfJid(jid, sock)) {
         continue;
       }
       logger.info({ jid, expiration, rawExp }, 'Evento de chat recebido via chats.update.');
@@ -1195,14 +1205,19 @@ function bindSocketEvents(sock: WASocket): void {
         protocolMsg &&
         (protocolMsg.type === proto.Message.ProtocolMessage.Type.EPHEMERAL_SETTING ||
           protocolMsg.type === proto.Message.ProtocolMessage.Type.EPHEMERAL_SYNC_RESPONSE ||
-          protocolMsg.ephemeralExpiration !== undefined)
+          (typeof protocolMsg.ephemeralExpiration === 'number' &&
+            Number.isFinite(protocolMsg.ephemeralExpiration)))
       ) {
+        if (isSelfJid(rawJid, sock)) {
+          continue;
+        }
         const expiration = readExpiration(protocolMsg.ephemeralExpiration) ?? 0;
         logger.info(
           {
             jid: rawJid,
             expiration,
             rawExpiration: protocolMsg.ephemeralExpiration,
+            protocolType: protocolMsg.type,
             fromMe: msg.key?.fromMe,
           },
           'Evento de mensagens efemeras recebido via messages.upsert.',
@@ -1477,6 +1492,7 @@ async function handleConnectionUpdate(
     }
     connected = true;
     reconnectAttempts = 0;
+    registerJidPair(sock.user?.id, (sock.user as { lid?: string } | undefined)?.lid);
     logger.info('Conectado ao WhatsApp.');
     flushOpenWaiters();
 

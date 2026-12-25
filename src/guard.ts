@@ -41,6 +41,7 @@ export interface EphemeralGuardOptions {
   notifier?: TelegramNotifier;
   logger: Logger;
   resolveJid?: (jid: string) => string | undefined;
+  isSelfJid?: (jid: string) => boolean;
   scheduler?: Scheduler;
   now?: () => number;
   randomDelayMs?: (minMs: number, maxMs: number) => number;
@@ -202,6 +203,11 @@ export class EphemeralGuard {
       return;
     }
 
+    if (this.options.isSelfJid?.(jid)) {
+      this.options.logger.debug({ jid: maskJid(jid) }, 'JID proprio da conta; ignorado.');
+      return;
+    }
+
     if (!isJidMonitored(jid, this.options.config, this.options.resolveJid)) {
       this.options.logger.debug({ jid: maskJid(jid) }, 'JID fora do monitoramento ou na lista de exclusao; ignorado.');
       return;
@@ -232,7 +238,7 @@ export class EphemeralGuard {
     observedAt = this.now(),
   ): Promise<void> {
     const jid = normalizeIndividualJid(rawJid);
-    if (!jid || !isJidMonitored(jid, this.options.config, this.options.resolveJid)) {
+    if (!jid || this.options.isSelfJid?.(jid) || !isJidMonitored(jid, this.options.config, this.options.resolveJid)) {
       return;
     }
 
@@ -293,6 +299,11 @@ export class EphemeralGuard {
 
     for (const contact of this.options.state.all()) {
       if (!contact.pending || contact.blocked || this.executing.has(contact.jid)) {
+        continue;
+      }
+
+      if (this.options.isSelfJid?.(contact.jid)) {
+        await this.cancelPending(contact.jid, 'self_jid', contact.offCount);
         continue;
       }
 
